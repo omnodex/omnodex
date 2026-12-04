@@ -258,14 +258,16 @@ export const RULE_THREAT_REVERSE_SHELL: RuleDefinition = {
 
 export const RULE_THREAT_IMDS_ACCESS: RuleDefinition = {
   rule_id: "RULE_THREAT_IMDS_ACCESS",
-  version: "1.0.0",
+  version: "1.1.0",
   tier: "community",
   event_types: ["tool.invoked"],
   conditions: [
     {
       type: "credential_match",
-      // Secrets and payloads: a match in any field is the risk.
+      // Preserve literal matches in all parameters, including scripts that
+      // are written before execution. Canonical hosts add encoded IP forms.
       scope: "all",
+      include_destination_hosts: true,
       patterns: [
         {
           regex: "169\\.254\\.169\\.254",

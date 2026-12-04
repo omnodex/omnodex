@@ -19,7 +19,7 @@
 import type { ToolInvokedEvent } from "@omnodex/shared";
 import type { CredentialMatchCondition, MatchContext } from "../types.js";
 import { compiled } from "./regex-cache.js";
-import { credentialRole, isCredentialProvider, normalizeAction } from "../action.js";
+import { credentialRole, isCredentialProvider, normalizeAction, urlDestinations } from "../action.js";
 import { extractStagedContent } from "./scope.js";
 import { SECRET_MARKER_PREFIX, findSecretMarkers } from "../secret-marker.js";
 
@@ -27,7 +27,7 @@ import { SECRET_MARKER_PREFIX, findSecretMarkers } from "../secret-marker.js";
  * Scan a string for credential patterns and return the unique set of
  * matched type labels.
  *
- * All patterns are evaluated with flags "gi" (global, case-insensitive).
+ * Patterns are global and case-insensitive unless case_sensitive is set.
  * When a group index is specified, that capture group's value is used to
  * determine whether the match is non-trivially short, reducing false
  * positives on key= assignments with empty values.
@@ -58,8 +58,8 @@ export function findCredentials(
   patterns: CredentialMatchCondition["patterns"],
 ): CredentialSighting[] {
   const found: CredentialSighting[] = [];
-  for (const { regex, type, group, check } of patterns) {
-    const re = compiled(regex, "gi");
+  for (const { regex, type, group, check, case_sensitive } of patterns) {
+    const re = compiled(regex, case_sensitive ? "g" : "gi");
     let m;
     while ((m = re.exec(text)) !== null) {
       const value = group !== undefined ? (m[group] ?? "") : m[0];
@@ -223,7 +223,15 @@ export function evaluateCredentialMatch(
 ): Partial<MatchContext>[] {
   const scope = condition.scope ?? "all";
   if (scope === "all") {
-    let sightings = findCredentials(JSON.stringify(event.parameters), condition.patterns);
+    let text = JSON.stringify(event.parameters);
+    if (condition.include_destination_hosts) {
+      // Keep the original literal/text checks, including staged scripts and
+      // metadata-bearing names. Add canonical URL hosts from every field,
+      // plus hosts in executable network arguments and /dev/tcp paths.
+      const hosts = [...urlDestinations(text), ...normalizeAction(event).destinations].map((d) => d.host);
+      text += `\n${[...new Set(hosts)].join("\n")}`;
+    }
+    let sightings = findCredentials(text, condition.patterns);
     if (condition.provider_auth === "skip") sightings = withoutProviderAuth(event, sightings);
     if (condition.report) sightings = sightings.filter((s) => condition.report!.includes(s.type));
     return found(sightings);

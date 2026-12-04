@@ -43,7 +43,7 @@ export type ActionKind = "read" | "write" | "exec" | "network";
 export type IpClass = "loopback" | "private" | "link-local" | "metadata" | "public";
 
 export interface Destination {
-  /** Lowercased host name or IP literal, without brackets, user or port. */
+  /** Lowercased host name or canonical IP literal, without brackets, user or port. */
   host: string;
   port?: number;
   /** URL scheme, when the destination came from a URL. */
@@ -201,7 +201,7 @@ export function urlDestinations(text: string): Destination[] {
 }
 
 /** host[:port], [v6][:port] or user@host[:port], to a destination without its source. */
-function parseAuthority(authority: string): Omit<Destination, "source"> | null {
+function parseAuthority(authority: string, allowSingleDecimal = true): Omit<Destination, "source"> | null {
   const at = authority.lastIndexOf("@");
   let rest = at === -1 ? authority : authority.slice(at + 1);
   let port: number | undefined;
@@ -230,6 +230,23 @@ function parseAuthority(authority: string): Omit<Destination, "source"> | null {
     host = rest;
   }
   host = host.toLowerCase().replace(/\.$/, "");
+  if (NUMERIC_IPV4.test(host)) {
+    // A URL authority is unambiguous. A bare shell integer can be a port,
+    // count or ID; require dots or an explicit radix marker there.
+    if (!allowSingleDecimal && /^(?:0|[1-9]\d*)$/.test(host)) return null;
+    const canonical = canonicalIpv4(host);
+    if (canonical === null) return null;
+    // 0.0.0.0/8 is not routable: a small integer there is a count or timeout,
+    // not an address. A written-out dotted quad and 0.0.0.0 itself keep their
+    // earlier handling.
+    const writtenQuad = IPV4_LITERAL.test(host);
+    if ((!allowSingleDecimal || !writtenQuad) && canonical.startsWith("0.") && canonical !== "0.0.0.0") return null;
+    host = canonical;
+  } else if (host.includes(":")) {
+    const canonical = canonicalIpv6(host);
+    if (canonical === null) return null;
+    host = canonical;
+  }
   if (!isHostLike(host)) return null;
   return withClass({ host, ...(port !== undefined ? { port } : {}) });
 }
@@ -248,6 +265,36 @@ function isHostLike(host: string): boolean {
 // ---------------------------------------------------------------------------
 
 const IPV4_LITERAL = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const NUMERIC_IPV4 = /^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}$/i;
+
+/**
+ * IPv4 as URL clients read it: one to four decimal, octal or hex parts.
+ * WHATWG URL parsing validates ranges and produces dotted decimal without
+ * resolving a host. Only numeric candidates enter it, so names stay names.
+ * The event's original parameters and command are never rewritten.
+ */
+export function canonicalIpv4(host: string): string | null {
+  if (host.length > 253 || !NUMERIC_IPV4.test(host)) return null;
+  try {
+    return new URL(`http://${host}/`).hostname;
+  } catch {
+    return null;
+  }
+}
+
+/** Compress IPv6 and reduce IPv4-mapped forms to their underlying IPv4. */
+function canonicalIpv6(host: string): string | null {
+  try {
+    const canonical = new URL(`http://[${host}]/`).hostname.slice(1, -1);
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(canonical);
+    if (!mapped) return canonical;
+    const high = parseInt(mapped[1]!, 16);
+    const low = parseInt(mapped[2]!, 16);
+    return [high >>> 8, high & 255, low >>> 8, low & 255].join(".");
+  } catch {
+    return null;
+  }
+}
 
 function ipVersion(host: string): 4 | 6 | undefined {
   const m = IPV4_LITERAL.exec(host);
@@ -260,6 +307,7 @@ const METADATA_NAMES = new Set(["metadata.google.internal", "metadata", "metadat
 
 /** The class of an IP literal, or of a name known to be local or a metadata service. */
 export function classifyHost(host: string): IpClass | undefined {
+  if (host.includes(":")) host = canonicalIpv6(host) ?? host;
   const version = ipVersion(host);
   if (version === 4) {
     const [a, b, c, d] = host.split(".").map(Number) as [number, number, number, number];
@@ -393,11 +441,11 @@ function positionals(program: string, args: string[]): string[] {
  */
 const FILE_EXTENSIONS = /\.(?:json|txt|md|sh|py|js|mjs|cjs|ts|tsx|yaml|yml|toml|csv|log|tar|gz|tgz|zip|html?|xml|lock|env|cfg|conf|ini|pem|key|crt|png|jpe?g|gif|svg|pdf)$/i;
 
-function hostArg(word: string, source: Destination["source"]): Destination | null {
+function hostArg(word: string, source: Destination["source"], allowSingleDecimal = false): Destination | null {
   if (word.includes("://")) return null; // URLs are read separately
   const bare = word.replace(/\/.*$/, "");
   if (FILE_EXTENSIONS.test(bare)) return null;
-  const parsed = parseAuthority(bare);
+  const parsed = parseAuthority(bare, allowSingleDecimal);
   return parsed ? { ...parsed, source } : null;
 }
 
@@ -408,6 +456,11 @@ const DNS_TOOLS = new Set(["dig", "nslookup", "host", "drill", "resolvectl"]);
 /** Destinations named by the arguments of network programs in a command. */
 export function shellDestinations(command: string): Destination[] {
   const out: Destination[] = [];
+  // Bash redirections name the host explicitly, unlike a positional count.
+  for (const match of command.matchAll(/\/dev\/(?:tcp|udp)\/([^/\s"'<>]+)\/(\d+)\b/g)) {
+    const parsed = parseAuthority(match[1]!);
+    if (parsed) out.push({ ...parsed, port: Number(match[2]), source: "shell-arg" });
+  }
   for (const segment of shellSegments(command)) {
     const run = programOf(segment);
     if (!run) continue;
@@ -418,10 +471,12 @@ export function shellDestinations(command: string): Destination[] {
       for (const p of pos) {
         // httpie takes a method first, and request items (key=value, Header:value) after the URL.
         if (/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i.test(p) || /[=:]/.test(p.replace(/^[^/]*:\d+/, ""))) continue;
-        const d = hostArg(p, "shell-arg");
+        // An HTTP client's positional is a URL even without its scheme.
+        const d = hostArg(p, "shell-arg", true);
         if (d) out.push(d);
       }
     } else if (RAW_SOCKETS.has(program)) {
+      if (["nc", "ncat", "netcat"].includes(program) && args.some((a) => a === "--listen" || /^-[a-zA-Z]*l[a-zA-Z]*$/.test(a))) continue;
       const target = program === "socat" ? pos.map((p) => /^(?:tcp|udp|openssl)[46]?:([^:,]+)/i.exec(p)?.[1]).find(Boolean) : pos[0];
       if (target) {
         const d = hostArg(target, "shell-arg");
@@ -621,6 +676,7 @@ export const CREDENTIAL_PROVIDERS: Readonly<Record<string, readonly string[]>> =
   "github-app": ["github.com", "githubusercontent.com", "ghcr.io"],
   "github-refresh": ["github.com"],
   "aws-key": ["amazonaws.com", "aws.amazon.com"],
+  "aws-bedrock": ["amazonaws.com", "aws.amazon.com"],
   "anthropic": ["anthropic.com"],
   "anthropic-admin": ["anthropic.com"],
   "openai": ["openai.com"],
