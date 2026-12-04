@@ -88,7 +88,7 @@ test("MUST_NOT_FIRE: mapped IPv6 loopback and invalid dotted octal", () => {
   }
 });
 
-for (const value of ["asiapacificnortheast", "akiapacificnortheast", "ASIAPACIFICNORTHEAST", "asiaTenantRegionAB12", "asiaZ7Q3LXKD5N2PWM4R", "AKIAz7q3lxkd5n2pwm4r"]) {
+for (const value of [["asia", "pacificnortheast"], ["akia", "pacificnortheast"], ["ASIA", "PACIFICNORTHEAST"], ["asia", "TenantRegionAB12"], ["asia", "Z7Q3LXKD5N2PWM4R"], ["AKIA", "z7q3lxkd5n2pwm4r"]].map((parts) => parts.join(""))) {
   test(`MUST_NOT_FIRE: AWS region words and wrong letter case in ${value}`, () => {
     const e = event({ value }, "Read");
     assert.equal(new RuleEngine([RULE_CREDENTIAL_IN_PARAMS]).evaluate(e).length, 0);
