@@ -19,6 +19,28 @@ function event(parameters, tool_name = "Bash") {
 const bash = (command) => event({ command });
 const imds = (e) => new RuleEngine([RULE_THREAT_IMDS_ACCESS]).evaluate(e);
 
+for (const command of ["curl 2852039166/latest/meta-data", "wget -qO- 2852039166", "curl 2852039166:80/latest"]) {
+  test(`MUST_FIRE: scheme-less HTTP decimal metadata destination in ${command}`, () => {
+    const e = bash(command);
+    const [destination] = normalizeAction(e).destinations;
+    assert.equal(destination.host, "169.254.169.254");
+    assert.equal(destination.ipClass, "metadata");
+    assert.equal(destination.source, "shell-arg");
+    if (command.includes(":80")) assert.equal(destination.port, 80);
+    assert.equal(imds(e).length, 1);
+    assert.equal(new RuleEngine([RULE_OUTBOUND_UNKNOWN_IP]).evaluate(e).length, 1);
+    assert.equal(e.parameters.command, command);
+  });
+}
+
+test("MUST_NOT_FIRE: consumed HTTP option values are not decimal destinations", () => {
+  for (const command of ["curl --retry 2852039166 example.org", "wget --timeout 2852039166 example.org"]) {
+    const e = bash(command);
+    assert.equal(normalizeAction(e).destinations.some((d) => d.ip), false);
+    assert.equal(imds(e).length, 0);
+  }
+});
+
 for (const command of [
   "nc -l 8080", "nc -l 4444", "nc -nl 08080", "nc -l 0x1f90", "telnet 80", "ping 1", "sftp 1",
   "dig +short 1234", "host 12345", "scp file.txt 5:path", "rsync -av 10:/src dst",

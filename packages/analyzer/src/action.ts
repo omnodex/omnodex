@@ -437,11 +437,11 @@ function positionals(program: string, args: string[]): string[] {
  */
 const FILE_EXTENSIONS = /\.(?:json|txt|md|sh|py|js|mjs|cjs|ts|tsx|yaml|yml|toml|csv|log|tar|gz|tgz|zip|html?|xml|lock|env|cfg|conf|ini|pem|key|crt|png|jpe?g|gif|svg|pdf)$/i;
 
-function hostArg(word: string, source: Destination["source"]): Destination | null {
+function hostArg(word: string, source: Destination["source"], allowSingleDecimal = false): Destination | null {
   if (word.includes("://")) return null; // URLs are read separately
   const bare = word.replace(/\/.*$/, "");
   if (FILE_EXTENSIONS.test(bare)) return null;
-  const parsed = parseAuthority(bare, false);
+  const parsed = parseAuthority(bare, allowSingleDecimal);
   return parsed ? { ...parsed, source } : null;
 }
 
@@ -467,7 +467,8 @@ export function shellDestinations(command: string): Destination[] {
       for (const p of pos) {
         // httpie takes a method first, and request items (key=value, Header:value) after the URL.
         if (/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i.test(p) || /[=:]/.test(p.replace(/^[^/]*:\d+/, ""))) continue;
-        const d = hostArg(p, "shell-arg");
+        // An HTTP client's positional is a URL even without its scheme.
+        const d = hostArg(p, "shell-arg", true);
         if (d) out.push(d);
       }
     } else if (RAW_SOCKETS.has(program)) {
