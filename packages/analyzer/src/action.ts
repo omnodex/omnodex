@@ -236,7 +236,11 @@ function parseAuthority(authority: string, allowSingleDecimal = true): Omit<Dest
     if (!allowSingleDecimal && /^(?:0|[1-9]\d*)$/.test(host)) return null;
     const canonical = canonicalIpv4(host);
     if (canonical === null) return null;
-    if (!allowSingleDecimal && canonical.startsWith("0.")) return null;
+    // 0.0.0.0/8 is not routable: a small integer there is a count or timeout,
+    // not an address. A written-out dotted quad and 0.0.0.0 itself keep their
+    // earlier handling.
+    const writtenQuad = IPV4_LITERAL.test(host);
+    if ((!allowSingleDecimal || !writtenQuad) && canonical.startsWith("0.") && canonical !== "0.0.0.0") return null;
     host = canonical;
   } else if (host.includes(":")) {
     const canonical = canonicalIpv6(host);

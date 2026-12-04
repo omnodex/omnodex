@@ -116,3 +116,16 @@ test("case-sensitive patterns are opt-in; existing patterns keep their matching 
   assert.equal(findCredentials("ABCD", [{ regex: "abcd", type: "case", case_sensitive: true }]).length, 0);
   assert.equal(findCredentials("ABCD", [{ regex: "abcd", type: "case" }]).length, 1);
 });
+
+for (const command of [
+  "curl --connect-timeout 5 https://example.com",
+  "curl --max-redirs 3 example.com",
+  "curl --retry-delay 2 example.com",
+  "curl --limit-rate 100 example.com",
+]) {
+  test(`MUST_NOT_FIRE: numeric option value is not an address in ${command}`, () => {
+    const e = bash(command);
+    assert.equal(normalizeAction(e).destinations.some((d) => d.ip === 4 && d.host.startsWith("0.")), false);
+    assert.deepEqual(extractRawIps(e), []);
+  });
+}
