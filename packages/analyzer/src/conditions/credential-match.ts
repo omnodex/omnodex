@@ -229,6 +229,11 @@ export function evaluateCredentialMatch(
     return found(sightings);
   }
 
+  if (scope.includes("destination")) {
+    const hit = found(normalizeAction(event).destinations.flatMap((d) => findCredentials(d.host, condition.patterns)));
+    if (hit.length > 0) return hit;
+  }
+
   if (scope.includes("sql")) {
     // Inspect statement values individually. Joining fields could invent a
     // signature across two unrelated statements. Never scan documentation,

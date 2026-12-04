@@ -190,6 +190,8 @@ export interface CredentialMatchCondition {
    * (reported one severity lower unless the rule sets staged_severity), and
    * "target" is the file paths the call reads or writes. "sql" scans only
    * SQL statement parameters as raw strings, before JSON escaping.
+   * "destination" scans only canonical destination hosts, so IP encodings
+   * are equivalent and URLs in documentation are not treated as access.
    */
   scope?: CredentialScope;
   /**
@@ -208,7 +210,7 @@ export interface CredentialMatchCondition {
   report?: readonly string[];
 }
 
-export type CredentialScope = "all" | ReadonlyArray<"exec" | "staged" | "target" | "sql">;
+export type CredentialScope = "all" | ReadonlyArray<"exec" | "staged" | "target" | "sql" | "destination">;
 
 export interface CredentialPattern {
   /**

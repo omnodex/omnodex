@@ -31,7 +31,7 @@
  */
 
 import type { ToolInvokedEvent } from "@omnodex/shared";
-import { classifyHost, normalizeAction, type IpClass } from "../action.js";
+import { canonicalIpv4, classifyHost, normalizeAction, type IpClass } from "../action.js";
 import type { IpDestinationCondition, MatchContext } from "../types.js";
 
 // ---------------------------------------------------------------------------
@@ -87,7 +87,7 @@ function isIpInCidr(ip: string, cidr: string): boolean {
   const v6 = ip.includes(":");
   if (v6 !== base.includes(":")) return false;
   if (v6) return isIpv6InCidr(ip, base, prefixLen);
-  // A /0 CIDR matches everything; avoid undefined shift behaviour.
+  // A /0 CIDR matches everything; avoid undefined shift behavior.
   const mask = prefixLen === 0 ? 0 : (~((1 << (32 - prefixLen)) - 1)) >>> 0;
   return (ipToUint32(ip) & mask) === (ipToUint32(base) & mask);
 }
@@ -132,8 +132,8 @@ export function extractRawIps(event: ToolInvokedEvent): string[] {
     IPV4_RE.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = IPV4_RE.exec(action.exec)) !== null) {
-      const ip = m[1]!;
-      if (ip.split(".").every((o) => Number(o) <= 255)) add(ip);
+      const ip = canonicalIpv4(m[1]!);
+      if (ip !== null) add(ip);
     }
   }
   return [...seen];

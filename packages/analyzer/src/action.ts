@@ -43,7 +43,7 @@ export type ActionKind = "read" | "write" | "exec" | "network";
 export type IpClass = "loopback" | "private" | "link-local" | "metadata" | "public";
 
 export interface Destination {
-  /** Lowercased host name or IP literal, without brackets, user or port. */
+  /** Lowercased host name or canonical IP literal, without brackets, user or port. */
   host: string;
   port?: number;
   /** URL scheme, when the destination came from a URL. */
@@ -230,6 +230,11 @@ function parseAuthority(authority: string): Omit<Destination, "source"> | null {
     host = rest;
   }
   host = host.toLowerCase().replace(/\.$/, "");
+  if (NUMERIC_IPV4.test(host)) {
+    const canonical = canonicalIpv4(host);
+    if (canonical === null) return null;
+    host = canonical;
+  }
   if (!isHostLike(host)) return null;
   return withClass({ host, ...(port !== undefined ? { port } : {}) });
 }
@@ -248,6 +253,22 @@ function isHostLike(host: string): boolean {
 // ---------------------------------------------------------------------------
 
 const IPV4_LITERAL = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+const NUMERIC_IPV4 = /^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}$/i;
+
+/**
+ * IPv4 as URL clients read it: one to four decimal, octal or hex parts.
+ * WHATWG URL parsing validates ranges and produces dotted decimal without
+ * resolving a host. Only numeric candidates enter it, so names stay names.
+ * The event's original parameters and command are never rewritten.
+ */
+export function canonicalIpv4(host: string): string | null {
+  if (host.length > 253 || !NUMERIC_IPV4.test(host)) return null;
+  try {
+    return new URL(`http://${host}/`).hostname;
+  } catch {
+    return null;
+  }
+}
 
 function ipVersion(host: string): 4 | 6 | undefined {
   const m = IPV4_LITERAL.exec(host);
@@ -621,6 +642,7 @@ export const CREDENTIAL_PROVIDERS: Readonly<Record<string, readonly string[]>> =
   "github-app": ["github.com", "githubusercontent.com", "ghcr.io"],
   "github-refresh": ["github.com"],
   "aws-key": ["amazonaws.com", "aws.amazon.com"],
+  "aws-bedrock": ["amazonaws.com", "aws.amazon.com"],
   "anthropic": ["anthropic.com"],
   "anthropic-admin": ["anthropic.com"],
   "openai": ["openai.com"],

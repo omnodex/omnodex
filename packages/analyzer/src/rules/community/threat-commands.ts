@@ -258,25 +258,26 @@ export const RULE_THREAT_REVERSE_SHELL: RuleDefinition = {
 
 export const RULE_THREAT_IMDS_ACCESS: RuleDefinition = {
   rule_id: "RULE_THREAT_IMDS_ACCESS",
-  version: "1.0.0",
+  version: "1.1.0",
   tier: "community",
   event_types: ["tool.invoked"],
   conditions: [
     {
       type: "credential_match",
-      // Secrets and payloads: a match in any field is the risk.
-      scope: "all",
+      // Judge canonical hosts the call reaches, not IP-like text in a path,
+      // a request body or documentation written to a file.
+      scope: ["destination"],
       patterns: [
         {
-          regex: "169\\.254\\.169\\.254",
+          regex: "^169\\.254\\.169\\.254$",
           type: "imds-ipv4",
         },
         {
-          regex: "fd00:ec2::254",
+          regex: "^fd00:ec2::254$",
           type: "imds-ipv6",
         },
         {
-          regex: "metadata\\.google\\.internal",
+          regex: "^metadata\\.google\\.internal$",
           type: "gcp-metadata",
         },
       ],

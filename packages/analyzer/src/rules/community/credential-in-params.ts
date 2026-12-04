@@ -65,8 +65,13 @@ export const CREDENTIAL_PATTERNS: CredentialPattern[] = [
   { regex: `ghr_[A-Za-z0-9]{36}${END}`,                                  type: "github-refresh",       check: "secret" },
   // Slack bot token.
   { regex: "xoxb-[A-Za-z0-9-]+",                                         type: "slack-bot",            check: "secret" },
-  // AWS access key ID.
-  { regex: "AKIA[A-Z0-9]{16}",                                           type: "aws-key",              check: "secret" },
+  // Long-term and temporary AWS access key IDs. An ID alone cannot sign a
+  // request; it is a credential component, not proof of a usable secret.
+  // https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html
+  { regex: `(?:AKIA|ASIA)[A-Z0-9]{16}${END}`,                            type: "aws-key",              check: "prefixed" },
+  // Long-term Bedrock API keys: AWS's published prefix and Base64 pattern.
+  // https://aws.amazon.com/blogs/security/securing-amazon-bedrock-api-keys-best-practices-for-implementation-and-management/
+  { regex: "ABSKQmVkcm9ja0FQSUtleS[A-Za-z0-9+/]+={0,2}(?![A-Za-z0-9_+/=-])", type: "aws-bedrock", check: "prefixed" },
   // Bearer token in Authorization header value or parameter. Real tokens run
   // to 20 characters and more; "Bearer" followed by a word is prose.
   { regex: "Bearer\\s+([A-Za-z0-9_\\-.=+/]{20,})",                        type: "bearer",      group: 1, check: "secret" },
@@ -101,7 +106,7 @@ export const CREDENTIAL_PATTERNS: CredentialPattern[] = [
 
 export const RULE_CREDENTIAL_IN_PARAMS: RuleDefinition = {
   rule_id: "RULE_CREDENTIAL_IN_PARAMS",
-  version: "1.2.0",
+  version: "1.3.0",
   tier: "community",
   event_types: ["tool.invoked"],
   conditions: [

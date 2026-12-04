@@ -29,7 +29,7 @@ import { CREDENTIAL_PATTERNS } from "./credential-in-params.js";
 
 export const RULE_CREDENTIAL_EXFIL: RuleDefinition = {
   rule_id: "RULE_CREDENTIAL_EXFIL",
-  version: "1.1.0",
+  version: "1.2.0",
   tier: "community",
   event_types: ["tool.invoked"],
   conditions: [
