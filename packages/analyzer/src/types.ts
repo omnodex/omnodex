@@ -190,10 +190,10 @@ export interface CredentialMatchCondition {
    * (reported one severity lower unless the rule sets staged_severity), and
    * "target" is the file paths the call reads or writes. "sql" scans only
    * SQL statement parameters as raw strings, before JSON escaping.
-   * "destination" scans only canonical destination hosts, so IP encodings
-   * are equivalent and URLs in documentation are not treated as access.
    */
   scope?: CredentialScope;
+  /** With scope "all", also scan canonical hosts without narrowing the original text coverage. */
+  include_destination_hosts?: boolean;
   /**
    * "skip" drops a credential the call sends as authentication (a header or
    * the URL) when every host the call reaches belongs to the credential's
@@ -210,12 +210,14 @@ export interface CredentialMatchCondition {
   report?: readonly string[];
 }
 
-export type CredentialScope = "all" | ReadonlyArray<"exec" | "staged" | "target" | "sql" | "destination">;
+export type CredentialScope = "all" | ReadonlyArray<"exec" | "staged" | "target" | "sql">;
 
 export interface CredentialPattern {
+  /** Match exact letter case instead of the default case-insensitive scan. */
+  case_sensitive?: boolean;
   /**
-   * Regex pattern string. Applied with flags "gi" (global, case-insensitive)
-   * to JSON.stringify(event.parameters).
+   * Regex pattern string. Applied globally to JSON.stringify(event.parameters),
+   * case-insensitively unless case_sensitive is set.
    */
   regex: string;
   /** Credential type label used in {{credential_types}} substitution. */

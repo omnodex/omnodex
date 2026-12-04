@@ -101,15 +101,17 @@ test("MUST_NOT_FIRE: malformed numeric hosts do not become IP destinations", () 
   }
 });
 
-test("MUST_NOT_FIRE: metadata-looking paths, host suffixes and documentation", () => {
+test("MUST_FIRE: legacy literal metadata mentions retain their all-parameter coverage", () => {
   const cases = [
-    bash("curl https://example.org/2852039166"),
     bash("curl https://169.254.169.254.example.org/"),
     bash("curl https://example.org/169.254.169.254"),
     event({ url: "https://example.org/", body: "169.254.169.254" }, "WebFetch"),
     event({ file_path: "/home/case/repo/README.md", content: "curl http://2852039166/latest and http://169.254.169.254/latest" }, "Write"),
     bash("cat > README.md <<'EOF'\ncurl http://0xa9fea9fe/latest\nEOF"),
   ];
-  for (const e of cases) assert.equal(new RuleEngine([RULE_THREAT_IMDS_ACCESS]).evaluate(e).length, 0);
-  for (const e of cases.slice(-2)) assert.deepEqual(ids(e), []);
+  for (const e of cases) assert.equal(new RuleEngine([RULE_THREAT_IMDS_ACCESS]).evaluate(e).length, 1);
+});
+
+test("MUST_NOT_FIRE: a plain number in an unrelated URL path is not a metadata host", () => {
+  assert.deepEqual(ids(bash("curl https://example.org/2852039166")), []);
 });

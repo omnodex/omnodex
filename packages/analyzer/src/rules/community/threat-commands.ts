@@ -264,20 +264,21 @@ export const RULE_THREAT_IMDS_ACCESS: RuleDefinition = {
   conditions: [
     {
       type: "credential_match",
-      // Judge canonical hosts the call reaches, not IP-like text in a path,
-      // a request body or documentation written to a file.
-      scope: ["destination"],
+      // Preserve literal matches in all parameters, including scripts that
+      // are written before execution. Canonical hosts add encoded IP forms.
+      scope: "all",
+      include_destination_hosts: true,
       patterns: [
         {
-          regex: "^169\\.254\\.169\\.254$",
+          regex: "169\\.254\\.169\\.254",
           type: "imds-ipv4",
         },
         {
-          regex: "^fd00:ec2::254$",
+          regex: "fd00:ec2::254",
           type: "imds-ipv6",
         },
         {
-          regex: "^metadata\\.google\\.internal$",
+          regex: "metadata\\.google\\.internal",
           type: "gcp-metadata",
         },
       ],

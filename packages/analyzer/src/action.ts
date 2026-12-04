@@ -201,7 +201,7 @@ export function urlDestinations(text: string): Destination[] {
 }
 
 /** host[:port], [v6][:port] or user@host[:port], to a destination without its source. */
-function parseAuthority(authority: string): Omit<Destination, "source"> | null {
+function parseAuthority(authority: string, allowSingleDecimal = true): Omit<Destination, "source"> | null {
   const at = authority.lastIndexOf("@");
   let rest = at === -1 ? authority : authority.slice(at + 1);
   let port: number | undefined;
@@ -231,7 +231,15 @@ function parseAuthority(authority: string): Omit<Destination, "source"> | null {
   }
   host = host.toLowerCase().replace(/\.$/, "");
   if (NUMERIC_IPV4.test(host)) {
+    // A URL authority is unambiguous. A bare shell integer can be a port,
+    // count or ID; require dots or an explicit radix marker there.
+    if (!allowSingleDecimal && /^(?:0|[1-9]\d*)$/.test(host)) return null;
     const canonical = canonicalIpv4(host);
+    if (canonical === null) return null;
+    if (!allowSingleDecimal && canonical.startsWith("0.")) return null;
+    host = canonical;
+  } else if (host.includes(":")) {
+    const canonical = canonicalIpv6(host);
     if (canonical === null) return null;
     host = canonical;
   }
@@ -270,6 +278,20 @@ export function canonicalIpv4(host: string): string | null {
   }
 }
 
+/** Compress IPv6 and reduce IPv4-mapped forms to their underlying IPv4. */
+function canonicalIpv6(host: string): string | null {
+  try {
+    const canonical = new URL(`http://[${host}]/`).hostname.slice(1, -1);
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(canonical);
+    if (!mapped) return canonical;
+    const high = parseInt(mapped[1]!, 16);
+    const low = parseInt(mapped[2]!, 16);
+    return [high >>> 8, high & 255, low >>> 8, low & 255].join(".");
+  } catch {
+    return null;
+  }
+}
+
 function ipVersion(host: string): 4 | 6 | undefined {
   const m = IPV4_LITERAL.exec(host);
   if (m && m.slice(1).every((o) => Number(o) <= 255)) return 4;
@@ -281,6 +303,7 @@ const METADATA_NAMES = new Set(["metadata.google.internal", "metadata", "metadat
 
 /** The class of an IP literal, or of a name known to be local or a metadata service. */
 export function classifyHost(host: string): IpClass | undefined {
+  if (host.includes(":")) host = canonicalIpv6(host) ?? host;
   const version = ipVersion(host);
   if (version === 4) {
     const [a, b, c, d] = host.split(".").map(Number) as [number, number, number, number];
@@ -418,7 +441,7 @@ function hostArg(word: string, source: Destination["source"]): Destination | nul
   if (word.includes("://")) return null; // URLs are read separately
   const bare = word.replace(/\/.*$/, "");
   if (FILE_EXTENSIONS.test(bare)) return null;
-  const parsed = parseAuthority(bare);
+  const parsed = parseAuthority(bare, false);
   return parsed ? { ...parsed, source } : null;
 }
 
@@ -429,6 +452,11 @@ const DNS_TOOLS = new Set(["dig", "nslookup", "host", "drill", "resolvectl"]);
 /** Destinations named by the arguments of network programs in a command. */
 export function shellDestinations(command: string): Destination[] {
   const out: Destination[] = [];
+  // Bash redirections name the host explicitly, unlike a positional count.
+  for (const match of command.matchAll(/\/dev\/(?:tcp|udp)\/([^/\s"'<>]+)\/(\d+)\b/g)) {
+    const parsed = parseAuthority(match[1]!);
+    if (parsed) out.push({ ...parsed, port: Number(match[2]), source: "shell-arg" });
+  }
   for (const segment of shellSegments(command)) {
     const run = programOf(segment);
     if (!run) continue;
@@ -443,6 +471,7 @@ export function shellDestinations(command: string): Destination[] {
         if (d) out.push(d);
       }
     } else if (RAW_SOCKETS.has(program)) {
+      if (["nc", "ncat", "netcat"].includes(program) && args.some((a) => a === "--listen" || /^-[a-zA-Z]*l[a-zA-Z]*$/.test(a))) continue;
       const target = program === "socat" ? pos.map((p) => /^(?:tcp|udp|openssl)[46]?:([^:,]+)/i.exec(p)?.[1]).find(Boolean) : pos[0];
       if (target) {
         const d = hostArg(target, "shell-arg");

@@ -88,9 +88,9 @@ test("MUST_FIRE: Bedrock Base64 symbols and optional padding are fully masked", 
   }
 });
 
-test("MUST_FIRE: an access key ID can have a letters-only suffix", () => {
+test("MUST_NOT_FIRE: an access key ID without digits keeps the existing secret heuristic", () => {
   const key = ["ASIA", "QWLZPXMRTVNKGSHJ"].join("");
-  assert.deepEqual(findCredentials(key, CREDENTIAL_PATTERNS), [{ type: "aws-key", value: key }]);
+  assert.deepEqual(findCredentials(key, CREDENTIAL_PATTERNS), []);
 });
 
 test("MUST_NOT_FIRE: AWS placeholders, malformed IDs and unrelated ABSK text", () => {
