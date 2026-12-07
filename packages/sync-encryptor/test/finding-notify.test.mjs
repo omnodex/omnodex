@@ -175,6 +175,62 @@ describe("finding notifications from the machine", () => {
     assert.equal((await sendFindingNotifications(home, { logRoot, fetchFn: up.fn })).sent, 1);
   });
 
+  it("pauses until the next UTC day after a daily-limit 429 and then resumes", async () => {
+    await credentials();
+    await seed();
+    await appendFile(path.join(logRoot, SESSION), line(finding()));
+    const noon = new Date("2026-12-07T12:00:00Z");
+    const limited = fakeFetch(429);
+    const first = await sendFindingNotifications(home, { logRoot, fetchFn: limited.fn, now: () => noon });
+    assert.equal(first.outcome, "stopped");
+    assert.equal(limited.calls.length, 1);
+    // Later the same UTC day: no request at all.
+    const same = fakeFetch(200);
+    const later = await sendFindingNotifications(home, { logRoot, fetchFn: same.fn, now: () => new Date("2026-12-07T23:59:00Z") });
+    assert.equal(later.outcome, "stopped");
+    assert.equal(same.calls.length, 0);
+    // The next UTC day: the same finding goes out once.
+    const next = fakeFetch(200);
+    const r = await sendFindingNotifications(home, { logRoot, fetchFn: next.fn, now: () => new Date("2026-12-08T00:01:00Z") });
+    assert.equal(r.sent, 1);
+    assert.equal(next.calls.length, 1);
+  });
+
+  it("does not send a finding again after partial progress", async () => {
+    await credentials();
+    await seed();
+    await appendFile(path.join(logRoot, SESSION), line(finding({ related_event_id: "c1" })) + line(finding({ related_event_id: "c2" })) + line(finding({ related_event_id: "c3" })));
+    // The first two findings go through, the third meets an outage.
+    const partial = fakeFetch((n) => (n <= 2 ? 200 : 503));
+    const first = await sendFindingNotifications(home, { logRoot, fetchFn: partial.fn });
+    assert.equal(first.outcome, "stopped");
+    assert.equal(first.sent, 2);
+    const retry = fakeFetch(200);
+    const second = await sendFindingNotifications(home, { logRoot, fetchFn: retry.fn });
+    assert.equal(second.sent, 1);
+    assert.equal(retry.calls.length, 1);
+    assert.equal(retry.calls[0].body.finding_ref, findingRef({ session_id: "s1", related_event_id: "c3", rule_id: "RULE_ONE" }));
+    // And nothing is left to send.
+    const done = fakeFetch(200);
+    await sendFindingNotifications(home, { logRoot, fetchFn: done.fn });
+    assert.equal(done.calls.length, 0);
+  });
+
+  it("does not resend the request the gateway accepted when a finding's second request failed", async () => {
+    await rules([{ id: "r1", name: "Both", match: { severities: ["CRITICAL"] }, channels: ["chan-1", "account_email"], mode: "now" }]);
+    await credentials("pro");
+    await seed();
+    await appendFile(path.join(logRoot, SESSION), line(finding()));
+    const partial = fakeFetch((n) => (n === 1 ? 200 : 503));
+    const first = await sendFindingNotifications(home, { logRoot, fetchFn: partial.fn });
+    assert.equal(first.outcome, "stopped");
+    const retry = fakeFetch(200);
+    await sendFindingNotifications(home, { logRoot, fetchFn: retry.fn });
+    assert.equal(partial.calls.length, 2);
+    assert.equal(retry.calls.length, 1);
+    assert.notEqual(retry.calls[0].body.mode, partial.calls[0].body.mode);
+  });
+
   it("makes no request without credentials or on the free plan", async () => {
     const f = fakeFetch();
     assert.equal((await sendFindingNotifications(home, { logRoot, fetchFn: f.fn })).outcome, "no-credentials");

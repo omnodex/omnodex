@@ -28,9 +28,12 @@
  * rule (HIGH and CRITICAL, in the digest and the dashboard list); Pro and
  * above follow their saved rules. A free account sends nothing.
  *
- * Failures never reach the agent. A request that could not be answered
- * leaves the session's position where it was, so the next pass tries
- * again; the gateway ignores a finding it already has.
+ * Failures never reach the agent. Progress is recorded per finding: a
+ * request that could not be answered leaves the session's position at the
+ * last finding that was finished, so the next pass resumes there and never
+ * sends again what the gateway already accepted. A daily-limit refusal (429)
+ * pauses sending until the next UTC day instead of retrying every pass; the
+ * gateway also ignores a finding it already has.
  */
 
 import { promises as fs } from "node:fs";
@@ -80,6 +83,10 @@ interface State {
   v: 1;
   /** Bytes of each session log already looked at. */
   sessions: Record<string, number>;
+  /** Requests the gateway accepted for the finding a session is stopped on, so a retry skips them. */
+  accepted?: Record<string, string[]>;
+  /** No requests are made before this time (the start of the next UTC day after a daily-limit refusal). */
+  pausedUntil?: string;
 }
 
 async function readJson(file: string): Promise<Record<string, unknown> | null> {
@@ -94,7 +101,15 @@ async function readJson(file: string): Promise<Record<string, unknown> | null> {
 async function readState(home: string): Promise<State | null> {
   const raw = await readJson(path.join(home, FINDING_NOTIFY_STATE_FILE));
   if (!raw || raw.v !== 1 || typeof raw.sessions !== "object" || raw.sessions === null) return null;
-  return { v: 1, sessions: raw.sessions as Record<string, number> };
+  const state: State = { v: 1, sessions: raw.sessions as Record<string, number> };
+  if (raw.accepted && typeof raw.accepted === "object") state.accepted = raw.accepted as Record<string, string[]>;
+  if (typeof raw.pausedUntil === "string") state.pausedUntil = raw.pausedUntil;
+  return state;
+}
+
+/** Start of the UTC day after `now`. */
+function nextUtcDay(now: Date): Date {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
 }
 
 async function writeState(home: string, state: State): Promise<void> {
@@ -128,15 +143,19 @@ interface LogEvent {
   tool_call_id?: string;
   enforcement?: { muted?: boolean };
   evidence?: unknown;
+  /** Offset in the session log just after this event's line (set by parseLines). */
+  end?: number;
 }
 
-function parseLines(text: string): LogEvent[] {
+function parseLines(text: string, base = 0): LogEvent[] {
   const out: LogEvent[] = [];
+  let pos = base;
   for (const line of text.split("\n")) {
+    pos += Buffer.byteLength(line, "utf8") + 1;
     if (!line.trim()) continue;
     try {
       const ev = JSON.parse(line) as LogEvent;
-      if (ev && typeof ev === "object") out.push(ev);
+      if (ev && typeof ev === "object") { ev.end = pos; out.push(ev); }
     } catch {
       // A torn or foreign line is not ours to report.
     }
@@ -189,12 +208,16 @@ export async function sendFindingNotifications(home: string, opts: FindingNotify
     }
 
     const now = (opts.now?.() ?? new Date());
+    if (held.pausedUntil) {
+      if (now.getTime() < Date.parse(held.pausedUntil)) return { outcome: "stopped", sent: 0 };
+      delete held.pausedUntil;
+    }
     const minutes = now.getHours() * 60 + now.getMinutes();
     const wantsCall = rules.some((r) => r.enabled && (needsCall(r.match) || r.exclude.some(needsCall)));
     const touchesFactory: TouchesFactory | null = wantsCall ? (opts.touches ?? (await analyzerTouches())) : null;
     const none: Touches = () => false;
 
-    const next: State = { v: 1, sessions: { ...held.sessions } };
+    const next: State = { v: 1, sessions: { ...held.sessions }, accepted: { ...held.accepted } };
     let requests = 0;
     let sent = 0;
     let stopped = false;
@@ -203,15 +226,18 @@ export async function sendFindingNotifications(home: string, opts: FindingNotify
       const offset = held.sessions[file] ?? 0;
       if (size <= offset) { next.sessions[file] = size; continue; }
       const appended = await readAppended(path.join(sessionsDir, file), offset, size);
-      const findings = parseLines(appended.text).filter(
+      const findings = parseLines(appended.text, offset).filter(
         (e) => e.event_type === "risk.detected" && !e.enforcement?.muted && e.rule_id && e.severity && e.related_event_id,
       );
       let calls: Map<string, Record<string, unknown>> | null = null;
       let sessionDone = true;
+      // Where this session's log is finished up to: moves past each finding as it is dealt with.
+      let progress = offset;
+      const accepted = new Set(next.accepted?.[file] ?? []);
 
       for (const f of findings) {
         const at = Date.parse(f.occurred_at ?? f.recorded_at ?? "");
-        if (!Number.isFinite(at) || now.getTime() - at > MAX_FINDING_AGE_MS) continue;
+        if (!Number.isFinite(at) || now.getTime() - at > MAX_FINDING_AGE_MS) { progress = f.end ?? progress; continue; }
         let touches: Touches = none;
         if (touchesFactory) {
           if (!calls) {
@@ -228,6 +254,8 @@ export async function sendFindingNotifications(home: string, opts: FindingNotify
         if (deliveries.digest.length) asks.push({ mode: "digest", ids: deliveries.digest });
 
         for (const ask of asks) {
+          const key = `${ref}|${ask.mode}`;
+          if (accepted.has(key)) continue;
           if (requests >= MAX_REQUESTS_PER_PASS) { sessionDone = false; stopped = true; break; }
           requests++;
           let res: Response;
@@ -248,17 +276,23 @@ export async function sendFindingNotifications(home: string, opts: FindingNotify
           } catch {
             sessionDone = false; stopped = true; break;
           }
-          if (res.ok) { sent++; continue; }
-          // The gateway said no. A limit, an outage or a gateway that does not have the route yet (404) is
-          // retried next pass; a refusal of this request is not.
-          if (res.status === 404 || res.status === 429 || res.status >= 500) { sessionDone = false; stopped = true; break; }
+          if (res.ok) { sent++; accepted.add(key); continue; }
+          // The gateway said no. The daily limit pauses sending until the next UTC day. An outage or a
+          // gateway that does not have the route yet (404) is retried next pass; a refusal of this request is not.
+          if (res.status === 429) { next.pausedUntil = nextUtcDay(now).toISOString(); sessionDone = false; stopped = true; break; }
+          if (res.status === 404 || res.status >= 500) { sessionDone = false; stopped = true; break; }
           if (res.status === 403 || res.status === 401) { stopped = true; break; }
         }
         if (stopped) break;
+        progress = f.end ?? progress;
+        accepted.clear();
       }
-      if (sessionDone) next.sessions[file] = appended.next;
+      next.sessions[file] = sessionDone ? appended.next : progress;
+      if (sessionDone || accepted.size === 0) delete next.accepted?.[file];
+      else if (next.accepted) next.accepted[file] = [...accepted];
       if (stopped) break;
     }
+    if (next.accepted && Object.keys(next.accepted).length === 0) delete next.accepted;
     await writeState(home, next);
     return { outcome: stopped ? "stopped" : "done", sent };
   } catch {
