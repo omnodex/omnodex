@@ -15,8 +15,9 @@
  *
  * This module is imported statically by the shims, so it loads nothing
  * itself. The evaluator is imported only when a batch holds a tool.invoked
- * and capture evaluation is on, so session and completion hooks pay
- * nothing, and the time cap covers the import as well as the evaluation.
+ * (or a completed call whose result showed a credential) and capture
+ * evaluation is on, so session hooks and ordinary completions pay nothing,
+ * and the time cap covers the import as well as the evaluation.
  *
  * CAPTURE_HOSTS records which capture paths evaluate what, so a host that
  * sees their events later (the local dashboard's live loop) runs only the
@@ -28,7 +29,7 @@
  *   OMNODEX_CAPTURE_DETECT_TIMEOUT_MS=<ms>   the time cap (default 1000)
  */
 
-import type { RiskDetectedEvent, TraceEvent } from "@omnodex/shared";
+import type { RiskDetectedEvent, ToolCompletedEvent, TraceEvent } from "@omnodex/shared";
 import type { EvaluatorHost, EvaluatorOptions, Evaluator } from "./evaluator.js";
 
 export const CAPTURE_DETECT_ENV = "OMNODEX_CAPTURE_DETECT";
@@ -79,6 +80,11 @@ export interface JudgeCapturedOptions {
   load?: () => Promise<{ createEvaluator: (opts: EvaluatorOptions) => Evaluator }>;
 }
 
+/** A call, or a completed call whose result showed a credential. */
+function isJudgedAtCapture(e: TraceEvent): boolean {
+  return e.event_type === "tool.invoked" || (e.event_type === "tool.completed" && Boolean(e.output_credentials?.length));
+}
+
 export class CaptureTimeoutError extends Error {
   constructor(ms: number) {
     super(`capture evaluation exceeded ${ms} ms`);
@@ -94,7 +100,7 @@ export async function judgeCaptured(
   events: readonly TraceEvent[],
   opts: JudgeCapturedOptions,
 ): Promise<RiskDetectedEvent[]> {
-  if (!events.some((e) => e.event_type === "tool.invoked")) return [];
+  if (!events.some(isJudgedAtCapture)) return [];
   const timeoutMs = opts.timeoutMs ?? captureTimeoutMs();
   const onError = opts.onError ?? (() => undefined);
 
@@ -129,13 +135,17 @@ export async function judgeCaptured(
 
 /**
  * The events as they are written: every credential in a tool call's
- * parameters replaced by its marker (see mask-secrets.ts). Call it after
+ * parameters replaced by its marker, and a completed call's result text
+ * replaced by the markers of the credentials it showed (see mask-secrets.ts). Call it after
  * judging, since the rules read the value, and before anything is appended
  * or pushed. Never rejects: if masking cannot run, the parameters are
  * dropped instead of written.
  */
 export async function maskCaptured<T extends TraceEvent>(events: readonly T[], home: string): Promise<T[]> {
-  if (!events.some((e) => e.event_type === "tool.invoked")) return [...events];
+  const needsMasking = (e: TraceEvent): boolean =>
+    e.event_type === "tool.invoked" ||
+    (e.event_type === "tool.completed" && (e.output_scan !== undefined || e.error_message !== undefined));
+  if (!events.some(needsMasking)) return [...events];
   try {
     const [{ maskEventSecrets }, { credentialFingerprinter }] = await Promise.all([
       import("./mask-secrets.js"),
@@ -144,10 +154,59 @@ export async function maskCaptured<T extends TraceEvent>(events: readonly T[], h
     const fingerprint = credentialFingerprinter(home);
     return events.map((e) => maskEventSecrets(e, fingerprint));
   } catch {
-    return events.map((e) =>
-      e.event_type === "tool.invoked" && "parameters" in e
-        ? ({ ...e, parameters: { _omnodex_masking_failed: true } } as T)
-        : e,
-    );
+    return events.map((e) => {
+      if (e.event_type === "tool.invoked" && "parameters" in e) {
+        return { ...e, parameters: { _omnodex_masking_failed: true } } as T;
+      }
+      if (e.event_type === "tool.completed") {
+        const { output_scan: _scan, error_message: _error, ...rest } = e;
+        return rest as T;
+      }
+      return e;
+    });
   }
+}
+
+/** The most of a tool result scanned for credentials, in characters. */
+export const OUTPUT_SCAN_LIMIT = 256 * 1024;
+
+/**
+ * The text of a tool result to scan for credentials: its serialized form,
+ * cut to OUTPUT_SCAN_LIMIT characters. Undefined when there is nothing to
+ * scan. The text is carried on the completed call only until maskCaptured
+ * turns it into markers.
+ */
+export function outputScanText(result: unknown): string | undefined {
+  if (result === undefined || result === null) return undefined;
+  try {
+    const text = typeof result === "string" ? result : JSON.stringify(result);
+    if (!text) return undefined;
+    return text.length > OUTPUT_SCAN_LIMIT ? text.slice(0, OUTPUT_SCAN_LIMIT) : text;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Attach a tool result's text to its completed call for scanning. The field
+ * is not enumerable, so a path that writes or pushes the event without
+ * masking it (JSON.stringify skips such fields) drops the text instead of
+ * writing it; maskCaptured reads it and replaces it with markers.
+ */
+export function attachOutputScan<T extends ToolCompletedEvent>(event: T, result: unknown): T {
+  const text = outputScanText(result);
+  if (text !== undefined) {
+    Object.defineProperty(event, "output_scan", { value: text, enumerable: false, writable: true, configurable: true });
+  }
+  return event;
+}
+
+/**
+ * The events to judge at capture: completed calls as masked, since the
+ * rules on a tool result read its markers, and everything else as captured.
+ * Pairs each completed call with its masked copy by event id.
+ */
+export function judgedForm<T extends TraceEvent>(captured: readonly T[], masked: readonly T[]): T[] {
+  const byId = new Map(masked.filter((e) => e.event_type === "tool.completed").map((e) => [e.event_id, e]));
+  return captured.map((e) => (e.event_type === "tool.completed" ? (byId.get(e.event_id) ?? e) : e));
 }

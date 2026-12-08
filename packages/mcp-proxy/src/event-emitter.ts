@@ -25,6 +25,7 @@ import {
 } from "./upstream-client.js";
 import { type ProxyConfig, shouldRedactParams } from "./config.js";
 import { buildToolCompletedEvent, buildToolInvokedEvent } from "./core/events.js";
+import { attachOutputScan } from "@omnodex/analyzer/capture";
 
 // ---------------------------------------------------------------------------
 // Public interface
@@ -170,6 +171,9 @@ export async function callToolWithEvents(
     responseBytes,
     ...(errorMessage !== undefined ? { errorMessage } : {}),
   });
+  // Scanned for credentials, then replaced by markers, before writing.
+  // A blocked call's result is our own message, not the server's.
+  if (!decision?.blocked) attachOutputScan(completedEvent, result.content);
   void emit(completedEvent);
 
   return { result, durationMs };

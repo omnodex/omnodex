@@ -23,6 +23,8 @@
 import type { RuleDefinition } from "../types.js";
 import { RULE_SENSITIVE_PATH_READ } from "./community/sensitive-path-read.js";
 import { RULE_CREDENTIAL_IN_PARAMS } from "./community/credential-in-params.js";
+import { RULE_CREDENTIAL_IN_OUTPUT } from "./community/credential-in-output.js";
+import { RULE_AGENT_SETTINGS_READ } from "./community/agent-settings-read.js";
 import { RULE_CREDENTIAL_EXFIL } from "./community/credential-exfil.js";
 import { RULE_UNRECOGNIZED_SECRET } from "./community/unrecognized-secret.js";
 import { RULE_CREDENTIAL_EXFIL_REMEMBERED } from "./community/credential-exfil-remembered.js";
@@ -89,6 +91,8 @@ import {
 } from "./community/server-drift.js";
 
 export { RULE_SENSITIVE_PATH_READ } from "./community/sensitive-path-read.js";
+export { RULE_CREDENTIAL_IN_OUTPUT } from "./community/credential-in-output.js";
+export { RULE_AGENT_SETTINGS_READ } from "./community/agent-settings-read.js";
 export {
   RULE_CREDENTIAL_IN_PARAMS,
   CREDENTIAL_PATTERNS,
@@ -161,7 +165,9 @@ export {
 /** All community-tier rules. Extend this array when adding new rules. */
 export const COMMUNITY_RULES: RuleDefinition[] = [
   RULE_SENSITIVE_PATH_READ,
+  RULE_AGENT_SETTINGS_READ,
   RULE_CREDENTIAL_IN_PARAMS,
+  RULE_CREDENTIAL_IN_OUTPUT,
   RULE_CREDENTIAL_EXFIL,
   RULE_UNRECOGNIZED_SECRET,
   RULE_CREDENTIAL_EXFIL_REMEMBERED,

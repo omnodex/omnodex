@@ -132,7 +132,8 @@ export type Condition =
   | RememberedSecretCondition
   | FileEditCondition
   | WatchedPathCondition
-  | ServerDriftCondition;
+  | ServerDriftCondition
+  | OutputCredentialCondition;
 
 /**
  * Matches when at least one file path extracted from the event matches at
@@ -570,6 +571,16 @@ export interface RememberedSecretCondition {
 export interface ServerDriftCondition {
   type: "server_drift";
   change: "updated" | "tools" | "definition";
+}
+
+/**
+ * Matches a tool.completed event whose result showed at least one
+ * credential, read from the markers capture recorded for it (never the
+ * values). Yields one context with the credential types as
+ * {{credential_types}}. Judges tool.completed events only.
+ */
+export interface OutputCredentialCondition {
+  type: "output_credential";
 }
 
 /**

@@ -32,7 +32,7 @@
  * does not load the event log or batch helpers.
  */
 
-import type { PolicyEntry, RiskDetectedEvent, ServerObservedEvent, TraceEvent, ToolInvokedEvent } from "@omnodex/shared";
+import type { PolicyEntry, RiskDetectedEvent, ServerObservedEvent, TraceEvent, ToolCompletedEvent, ToolInvokedEvent } from "@omnodex/shared";
 import { SCHEMA_VERSION } from "@omnodex/shared";
 export { RULE_FORMAT_VERSION } from "@omnodex/shared";
 import { RuleEngine, STATEFUL_CONDITION_TYPES } from "./engine.js";
@@ -107,6 +107,7 @@ const CONDITION_TYPES: Readonly<Record<Condition["type"], true>> = {
   file_edit: true,
   watched_path: true,
   server_drift: true,
+  output_credential: true,
 };
 
 const EVIDENCE_ROLES = new Set(["source", "staging", "sink", "context"]);
@@ -365,10 +366,10 @@ export function createEvaluator(opts: EvaluatorOptions): Evaluator {
     recorded.add(`${event.rule_id}::${event.related_event_id}`);
   }
 
-  function emit(event: ToolInvokedEvent | ServerObservedEvent, finding: RiskFinding): RiskDetectedEvent | null {
-    // A finding on a call points at the call; one on a server observation,
-    // which has no call, at the observation event.
-    const related = event.event_type === "tool.invoked" ? event.tool_call_id : event.event_id;
+  function emit(event: ToolInvokedEvent | ToolCompletedEvent | ServerObservedEvent, finding: RiskFinding): RiskDetectedEvent | null {
+    // A finding on a call or its result points at the call; one on a server
+    // observation, which has no call, at the observation event.
+    const related = event.event_type === "server.observed" ? event.event_id : event.tool_call_id;
     const key = `${finding.rule_id}::${related}`;
     if (recorded.has(key)) {
       stats.skipped++;
@@ -462,6 +463,18 @@ export function createEvaluator(opts: EvaluatorOptions): Evaluator {
           findings.sort((a, b) => (order.get(a.rule_id) ?? 0) - (order.get(b.rule_id) ?? 0));
           const out: RiskDetectedEvent[] = [];
           for (const finding of findings) {
+            const risk = emit(event, finding);
+            if (risk) out.push(risk);
+          }
+          return out;
+        }
+        case "tool.completed": {
+          // Results are judged by stateless rules only, on the markers
+          // capture recorded for them.
+          if (!event.output_credentials?.length) return [];
+          if (options.classes && !options.classes.includes("event")) return [];
+          const out: RiskDetectedEvent[] = [];
+          for (const finding of eventEngine.evaluateCompletion(event)) {
             const risk = emit(event, finding);
             if (risk) out.push(risk);
           }

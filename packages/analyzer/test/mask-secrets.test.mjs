@@ -14,7 +14,7 @@ import { RuleEngine } from "../dist/engine.js";
 import { RULE_CREDENTIAL_IN_PARAMS } from "../dist/rules/index.js";
 import { maskEventSecrets, maskSecretsInText } from "../dist/mask-secrets.js";
 import { findSecretMarkers, parseSecretMarker, displayHint } from "../dist/secret-marker.js";
-import { maskCaptured } from "../dist/capture.js";
+import { maskCaptured, outputScanText, attachOutputScan, judgedForm, OUTPUT_SCAN_LIMIT } from "../dist/capture.js";
 import { credentialFingerprinter } from "../dist/known-secrets.js";
 import { FAKE } from "./fixtures/credentials.mjs";
 
@@ -105,4 +105,85 @@ test("a masked password is reported once, as its own type, not again as a passwo
   assert.equal(finding.length, 1);
   assert.match(JSON.stringify(finding[0]), /github-pat/);
   assert.match(JSON.stringify(finding[0]), /password/);
+});
+
+// ---------------------------------------------------------------------------
+// Tool results
+// ---------------------------------------------------------------------------
+
+function completedEvent(fields) {
+  return {
+    schema_version: 1, event_id: "evt-c1", session_id: "sess-test",
+    occurred_at: "2026-05-01T00:00:00.000Z", recorded_at: "2026-05-01T00:00:00.000Z",
+    interceptor: "mock", event_type: "tool.completed", tool_call_id: "tc-1",
+    duration_ms: 5, status: "success", response_bytes: 10, ...fields,
+  };
+}
+
+test("a completed call's result text becomes markers, and the text is dropped", async () => {
+  const out = (await maskCaptured([completedEvent({ output_scan: `{"stdout":"GH=${FAKE.githubFineGrained}"}` })], HOME))[0];
+  assert.equal(out.output_scan, undefined);
+  assert.equal(out.output_credentials.length, 1);
+  assert.equal(parseSecretMarker(out.output_credentials[0]).type, "github-pat");
+  assert.ok(!JSON.stringify(out).includes(FAKE.githubFineGrained));
+});
+
+test("a clean result leaves no markers and no text", async () => {
+  const out = (await maskCaptured([completedEvent({ output_scan: '{"stdout":"ok"}' })], HOME))[0];
+  assert.equal(out.output_scan, undefined);
+  assert.equal(out.output_credentials, undefined);
+});
+
+test("a credential in a completed call's error message is masked", async () => {
+  const out = (await maskCaptured([completedEvent({ status: "error", error_message: `auth failed for ${FAKE.github}` })], HOME))[0];
+  assert.ok(!out.error_message.includes(FAKE.github));
+  assert.match(out.error_message, /\[omnodex:secret:github-pat:/);
+});
+
+test("a completed call with nothing to scan is written as it is", () => {
+  const event = completedEvent({});
+  assert.equal(maskEventSecrets(event, fp), event);
+});
+
+test("when masking a completed call fails, the result text and error message are dropped", () => {
+  const throwing = () => {
+    throw new Error("no key");
+  };
+  const out = maskEventSecrets(completedEvent({ output_scan: `x ${FAKE.github}`, error_message: `e ${FAKE.github}` }), throwing);
+  assert.equal(out.output_scan, undefined);
+  assert.equal(out.error_message, undefined);
+  assert.equal(out.output_credentials, undefined);
+  assert.ok(!JSON.stringify(out).includes(FAKE.github));
+});
+
+test("outputScanText serializes a result and cuts it to the scan limit", () => {
+  assert.equal(outputScanText(undefined), undefined);
+  assert.equal(outputScanText(null), undefined);
+  assert.equal(outputScanText("plain"), "plain");
+  assert.equal(outputScanText({ stdout: "a" }), '{"stdout":"a"}');
+  assert.equal(outputScanText("x".repeat(OUTPUT_SCAN_LIMIT + 10)).length, OUTPUT_SCAN_LIMIT);
+  const circular = {};
+  circular.self = circular;
+  assert.equal(outputScanText(circular), undefined);
+});
+
+test("judgedForm judges completed calls as masked and calls as captured", () => {
+  const call = makeEvent({ token: FAKE.github });
+  const done = completedEvent({ output_scan: FAKE.github });
+  const masked = [maskEventSecrets(call, fp), maskEventSecrets(done, fp)];
+  const judged = judgedForm([call, done], masked);
+  assert.equal(judged[0], call);
+  assert.equal(judged[1], masked[1]);
+  assert.equal(judged[1].output_credentials.length, 1);
+});
+
+test("attachOutputScan holds the result out of anything that serializes the event", async () => {
+  const event = attachOutputScan(completedEvent({}), { stdout: `GH=${FAKE.github}` });
+  assert.ok(event.output_scan.includes(FAKE.github), "readable for masking");
+  assert.ok(!JSON.stringify(event).includes(FAKE.github), "dropped by serialization");
+  assert.ok(!JSON.stringify({ ...event }).includes(FAKE.github), "dropped by a copy");
+  const [masked] = await maskCaptured([event], HOME);
+  assert.equal(masked.output_credentials.length, 1);
+  assert.equal(masked.output_scan, undefined);
+  assert.equal(attachOutputScan(completedEvent({}), undefined).output_scan, undefined);
 });

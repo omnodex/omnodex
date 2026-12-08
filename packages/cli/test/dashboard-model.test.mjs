@@ -164,6 +164,27 @@ test("the credential ledger groups masked uses by fingerprint and shows no value
   assert.equal(grouped.masked, "ghp_...2Ue4");
 });
 
+test("the credential ledger adds credentials a tool result showed, with role output", () => {
+  const marker = "[omnodex:secret:github-pat:ghp_.2Ue4:0123456789abcdef]";
+  const shown = "[omnodex:secret:aws-key:AKIA.PWM4:00112233aabbccdd]";
+  const calls = [
+    call("o1", "a", { started_at: hoursAgo(3), parameters_json: JSON.stringify({ token: marker }) }),
+    call("o2", "a", { started_at: hoursAgo(1), ended_at: hoursAgo(1), tool_name: "Bash", parameters_json: JSON.stringify({ command: "grep env ~/.claude/settings.json" }) }),
+  ];
+  const risks = [
+    { event_id: "r1", session_id: "a", related_event_id: "o2", severity: "HIGH", category: "credential_exposure", description: "", rule_id: "RULE_CREDENTIAL_IN_OUTPUT", detected_at: hoursAgo(1), evidence: { steps: [], output_credentials: [marker, shown] } },
+    { event_id: "r2", session_id: "a", related_event_id: "o1", severity: "HIGH", category: "sensitive_path_read", description: "", rule_id: "RULE_SENSITIVE_PATH_READ", detected_at: hoursAgo(3) },
+  ];
+  const ledger = groupedLedger(calls, risks);
+  assert.equal(ledger.length, 2);
+  const pat = ledger.find((g) => g.type === "github-pat");
+  assert.deepEqual(pat.uses.map((u) => [u.toolCallId, u.role]), [["o2", "output"], ["o1", "input"]], "sent and shown group by fingerprint");
+  const aws = ledger.find((g) => g.type === "aws-key");
+  assert.equal(aws.masked, "AKIA...PWM4");
+  assert.deepEqual(aws.uses.map((u) => [u.toolCallId, u.role, u.tool]), [["o2", "output", "Bash"]]);
+  assert.equal(groupedLedger(calls).length, 1, "without findings, only inputs");
+});
+
 test("tool calls sort by any column, ties newest first", () => {
   const calls = [call("1", "a", { tool_name: "b", duration_ms: 5, started_at: hoursAgo(3) }), call("2", "a", { tool_name: "a", duration_ms: 50, started_at: hoursAgo(1) }), call("3", "a", { tool_name: "a", duration_ms: null, started_at: hoursAgo(2) })];
   assert.deepEqual(sortCalls(calls, "time", "desc").map((c) => c.tool_call_id), ["2", "3", "1"]);

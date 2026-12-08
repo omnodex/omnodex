@@ -167,12 +167,12 @@ export class MCPProxy implements Interceptor {
             skip: (finding) => guardrails.alreadyWritten(finding),
           });
     // Written and pushed with credentials masked; the rules judge the call as
-    // it was captured.
+    // it was captured, and a result by the markers masking left on it.
     const emitAndPush: EmitFn = async (event) => {
       const [masked] = await maskCaptured([event], this.home);
       await emit(masked!);
       push.enqueue(masked!);
-      evaluation?.observe(event);
+      evaluation?.observe(event.event_type === "tool.completed" ? masked! : event);
     };
 
     // Needs a script to re-spawn, so an embedder that has not opted in by

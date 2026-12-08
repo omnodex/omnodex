@@ -34,6 +34,7 @@ import type {
   TraceEvent,
 } from "@omnodex/shared";
 import { SCHEMA_VERSION, splitMcpToolName } from "@omnodex/shared";
+import { attachOutputScan } from "@omnodex/analyzer/capture";
 
 // Kept as a compatibility export for consumers that previously imported the
 // parser from this package. New code should import it from @omnodex/shared.
@@ -303,7 +304,8 @@ export function mapClaudeCodePayload(
         status: "success",
         response_bytes: estimateResponseBytes(payload.tool_response),
       };
-      out.push(completed);
+      // Scanned for credentials, then replaced by markers, before writing.
+      out.push(attachOutputScan(completed, payload.tool_response));
 
       const fsEvent = maybeFilesystemEvent(
         payload.tool_name,

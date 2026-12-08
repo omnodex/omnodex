@@ -47,13 +47,56 @@ function maskParameters(parameters: Record<string, unknown>, fingerprint: (value
   return masked === json ? parameters : (JSON.parse(masked) as Record<string, unknown>);
 }
 
+/** The most markers kept for one tool result. */
+export const MAX_OUTPUT_CREDENTIALS = 20;
+
+/**
+ * The credentials a text shows, as markers: one per distinct credential, in
+ * the order they first appear, at most MAX_OUTPUT_CREDENTIALS. Markers
+ * already in the text are not counted again.
+ */
+export function outputCredentialMarkers(text: string, fingerprint: (value: string) => string): string[] {
+  const out: string[] = [];
+  for (const { type, value } of findCredentials(text, CREDENTIAL_PATTERNS)) {
+    if (value.includes(SECRET_MARKER_PREFIX)) continue;
+    const marker = secretMarker(type, value, fingerprint);
+    if (!out.includes(marker)) out.push(marker);
+    if (out.length >= MAX_OUTPUT_CREDENTIALS) break;
+  }
+  return out;
+}
+
+/**
+ * A completed call as it is written: the result text it carried for
+ * scanning replaced by the markers of the credentials in it, and any
+ * credential in its error message masked. If that fails, both are dropped.
+ */
+function maskCompletion<T extends TraceEvent>(event: T, fingerprint: (value: string) => string): T {
+  const e = event as T & { output_scan?: unknown; output_credentials?: string[]; error_message?: unknown };
+  if (e.output_scan === undefined && typeof e.error_message !== "string") return event;
+  const { output_scan: scan, ...rest } = e;
+  try {
+    const out = { ...rest } as T & { output_credentials?: string[]; error_message?: string };
+    const markers = typeof scan === "string" ? outputCredentialMarkers(scan, fingerprint) : [];
+    if (markers.length) out.output_credentials = markers;
+    if (typeof e.error_message === "string") out.error_message = maskSecretsInText(e.error_message, fingerprint);
+    return out;
+  } catch {
+    const { error_message: _, ...bare } = rest as typeof rest & { error_message?: unknown };
+    return bare as T;
+  }
+}
+
 /**
  * The event as it is written: a tool call's parameters with every
- * credential masked. Other events, and calls without credentials, come back
- * as they are. If masking fails, the parameters are dropped rather than
- * written, so a failure never leaks the value.
+ * credential masked, and a completed call's result reduced to the markers
+ * of the credentials it showed. Other events, and calls without
+ * credentials, come back as they are. If masking fails, the parameters (or
+ * the result text) are dropped rather than written, so a failure never
+ * leaks the value.
  */
 export function maskEventSecrets<T extends TraceEvent>(event: T, fingerprint: (value: string) => string): T {
+  if (event.event_type === "tool.completed") return maskCompletion(event, fingerprint);
   const e = event as T & { parameters?: Record<string, unknown> };
   if (event.event_type !== "tool.invoked" || !e.parameters || typeof e.parameters !== "object") return event;
   try {

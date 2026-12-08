@@ -397,6 +397,19 @@ export interface ToolCompletedEvent extends BaseEvent {
   /** Byte size of the serialized response. Full body is not stored. */
   response_bytes: number;
   error_message?: string;
+  /**
+   * Credentials the tool result showed, as secret markers
+   * (`[omnodex:secret:<type>:<hint>:<fingerprint>]`), never the values.
+   * Absent when the result showed none or was not scanned.
+   */
+  output_credentials?: string[];
+  /**
+   * The start of the serialized result, held only between capture and
+   * masking so the credentials in it can be turned into markers. Attached
+   * as a non-enumerable field, so serializing the event drops it; masking
+   * removes it. Never written, pushed or relayed.
+   */
+  output_scan?: string;
 }
 
 export interface FileReadEvent extends BaseEvent {
@@ -533,6 +546,11 @@ export interface FindingEvidence {
   /** Where the sink call went, when it reached an external host. */
   destination?: EvidenceDestination;
   credential?: EvidenceCredential;
+  /**
+   * On a finding about a tool result: the credentials the result showed,
+   * as secret markers, never the values.
+   */
+  output_credentials?: string[];
   /** The destination had not been reached from this machine before. */
   first_seen_destination?: boolean;
   /** A routine reason the same calls can happen, from the rule. */
