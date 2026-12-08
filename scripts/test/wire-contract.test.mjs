@@ -78,6 +78,9 @@ const LICENSE = {
   ttl_seconds: 3600,
 };
 
+/** Set to answer the grouped finding route as a gateway from before it existed would. */
+let groupedRouteMissing = false;
+
 /** A plausible answer per endpoint, enough for each sender to finish. */
 function answer(method, pathname) {
   const json = (body, status = 200) =>
@@ -96,6 +99,7 @@ function answer(method, pathname) {
     return json({ device_code: "dc_case", user_code: "CASE-CODE", verification_url: "https://app.example.test/device", expires_in: 30, interval: 0 });
   }
   if (pathname === "/api/v1/device/token") return json({ api_token: "omx_device_case", customer_id: "cust_case" });
+  if (pathname === "/api/v1/notify/findings" && groupedRouteMissing) return new Response(null, { status: 404 });
   if (pathname === "/api/v1/ingest/events") return json({ accepted: 1 }, 202);
   if (pathname === "/api/v1/rules/update" || pathname === "/api/v1/guardrails/update") return new Response(null, { status: 503 });
   if (pathname === "/api/v1/policy") return new Response(null, { status: 304 });
@@ -367,6 +371,22 @@ async function exercise(t, calls) {
   }));
   await findingLog.close();
   assert.equal((await sendFindingNotifications(home)).sent, 1, "the finding notification did not send");
+
+  // The same from a gateway without the grouped route: one request per finding.
+  groupedRouteMissing = true;
+  const olderLog = new EventLog({ root: path.join(home, "event-log") });
+  await olderLog.init();
+  await olderLog.append(event(4, {
+    event_type: "risk.detected",
+    severity: "HIGH",
+    category: "sensitive_path_read",
+    description: `Read ${CONTENT} under /home/case/.ssh`,
+    related_event_id: "call-case-2",
+    rule_id: "RULE_CASE",
+  }));
+  await olderLog.close();
+  assert.equal((await sendFindingNotifications(home)).sent, 1, "the per-finding notification did not send");
+  groupedRouteMissing = false;
 
   // Connecting from the CLI.
   await createClaim({ apiUrl: API, apiToken: "omx_test_case", passphrase: SECRET, platform: "claude-code" });
