@@ -10,7 +10,17 @@
  * The background pass calls this after detection. It reads the findings
  * recorded since the last pass, matches them against the account's
  * notification rules (notification-rules.ts), and asks the gateway to
- * deliver each one with a minimal request:
+ * deliver them with minimal requests. A pass sends one grouped request per
+ * mode and destination list:
+ *
+ *   POST /api/v1/notify/findings
+ *     { occurred_at, mode, destination_ids,
+ *       groups: [{ rule_id, severity, count, refs }] }
+ *
+ * where count is how many findings the group stands for and refs holds up to
+ * three finding references, newest first. A gateway without that route (404)
+ * is sent one request per finding instead, and is not asked about the grouped
+ * route again for a day:
  *
  *   POST /api/v1/notify/finding
  *     { rule_id, severity, occurred_at, finding_ref, mode, destination_ids }
@@ -28,10 +38,10 @@
  * rule (HIGH and CRITICAL, in the digest and the dashboard list); Pro and
  * above follow their saved rules. A free account sends nothing.
  *
- * Failures never reach the agent. Progress is recorded per finding: a
- * request that could not be answered leaves the session's position at the
- * last finding that was finished, so the next pass resumes there and never
- * sends again what the gateway already accepted. A daily-limit refusal (429)
+ * Failures never reach the agent. A request that could not be answered
+ * leaves every session's position where it was and remembers the findings the
+ * gateway already accepted, so the next pass resumes there and never sends
+ * again what was accepted. A daily-limit refusal (429)
  * pauses sending until the next UTC day instead of retrying every pass; the
  * gateway also ignores a finding it already has.
  */
@@ -56,6 +66,12 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_FINDING_AGE_MS = 6 * 3_600_000;
 /** Requests one pass may make. */
 const MAX_REQUESTS_PER_PASS = 40;
+/** Groups one grouped request carries (the gateway's limit). */
+const MAX_GROUPS_PER_REQUEST = 50;
+/** Finding references one group carries (the gateway's limit). */
+const MAX_REFS_PER_GROUP = 3;
+/** After a gateway answers 404 to the grouped route, it is not asked again for this long. */
+const BATCH_RETRY_MS = 24 * 3_600_000;
 const FULL_TIERS = new Set(["pro", "enterprise"]);
 const LICENSED_TIERS = new Set(["hosted", "pro", "enterprise"]);
 
@@ -87,6 +103,8 @@ interface State {
   accepted?: Record<string, string[]>;
   /** No requests are made before this time (the start of the next UTC day after a daily-limit refusal). */
   pausedUntil?: string;
+  /** The gateway has no grouped route; use the per-finding route until this time. */
+  batchRetryAt?: string;
 }
 
 async function readJson(file: string): Promise<Record<string, unknown> | null> {
@@ -104,6 +122,7 @@ async function readState(home: string): Promise<State | null> {
   const state: State = { v: 1, sessions: raw.sessions as Record<string, number> };
   if (raw.accepted && typeof raw.accepted === "object") state.accepted = raw.accepted as Record<string, string[]>;
   if (typeof raw.pausedUntil === "string") state.pausedUntil = raw.pausedUntil;
+  if (typeof raw.batchRetryAt === "string") state.batchRetryAt = raw.batchRetryAt;
   return state;
 }
 
@@ -218,26 +237,39 @@ export async function sendFindingNotifications(home: string, opts: FindingNotify
     const none: Touches = () => false;
 
     const next: State = { v: 1, sessions: { ...held.sessions }, accepted: { ...held.accepted } };
+    if (held.batchRetryAt) next.batchRetryAt = held.batchRetryAt;
     let requests = 0;
     let sent = 0;
     let stopped = false;
+
+    interface Candidate {
+      file: string;
+      ref: string;
+      at: number;
+      ruleId: string;
+      severity: string;
+    }
+    /** Findings to tell about, by mode and destination list. */
+    const units = new Map<string, { mode: "now" | "digest"; ids: string[]; items: Candidate[] }>();
+    /** Where each session's log is read to, once everything in it is dealt with. */
+    const reachedEnd = new Map<string, number>();
+    const accepted = new Map<string, Set<string>>();
+    for (const [file, keys] of Object.entries(held.accepted ?? {})) accepted.set(file, new Set(keys));
 
     for (const [file, size] of sizes) {
       const offset = held.sessions[file] ?? 0;
       if (size <= offset) { next.sessions[file] = size; continue; }
       const appended = await readAppended(path.join(sessionsDir, file), offset, size);
+      reachedEnd.set(file, appended.next);
       const findings = parseLines(appended.text, offset).filter(
         (e) => e.event_type === "risk.detected" && !e.enforcement?.muted && e.rule_id && e.severity && e.related_event_id,
       );
       let calls: Map<string, Record<string, unknown>> | null = null;
-      let sessionDone = true;
-      // Where this session's log is finished up to: moves past each finding as it is dealt with.
-      let progress = offset;
-      const accepted = new Set(next.accepted?.[file] ?? []);
+      const done = accepted.get(file);
 
       for (const f of findings) {
         const at = Date.parse(f.occurred_at ?? f.recorded_at ?? "");
-        if (!Number.isFinite(at) || now.getTime() - at > MAX_FINDING_AGE_MS) { progress = f.end ?? progress; continue; }
+        if (!Number.isFinite(at) || now.getTime() - at > MAX_FINDING_AGE_MS) continue;
         let touches: Touches = none;
         if (touchesFactory) {
           if (!calls) {
@@ -249,50 +281,105 @@ export async function sendFindingNotifications(home: string, opts: FindingNotify
         }
         const deliveries = deliveriesFor(rules, { severity: f.severity!, rule_id: f.rule_id!, category: f.category ?? "", investigation: f.evidence !== undefined && f.evidence !== null }, touches, minutes);
         const ref = findingRef({ session_id: f.session_id ?? file.replace(/\.jsonl$/, ""), related_event_id: f.related_event_id!, rule_id: f.rule_id! });
-        const asks: { mode: "now" | "digest"; ids: string[] }[] = [];
-        if (deliveries.now.length) asks.push({ mode: "now", ids: deliveries.now });
-        if (deliveries.digest.length) asks.push({ mode: "digest", ids: deliveries.digest });
-
-        for (const ask of asks) {
-          const key = `${ref}|${ask.mode}`;
-          if (accepted.has(key)) continue;
-          if (requests >= MAX_REQUESTS_PER_PASS) { sessionDone = false; stopped = true; break; }
-          requests++;
-          let res: Response;
-          try {
-            res = await (opts.fetchFn ?? fetch)(`${apiUrl}/api/v1/notify/finding`, {
-              method: "POST",
-              headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": "application/json" },
-              body: JSON.stringify({
-                rule_id: f.rule_id,
-                severity: f.severity,
-                occurred_at: new Date(at).toISOString(),
-                finding_ref: ref,
-                mode: ask.mode,
-                destination_ids: ask.ids,
-              }),
-              signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-            });
-          } catch {
-            sessionDone = false; stopped = true; break;
-          }
-          if (res.ok) { sent++; accepted.add(key); continue; }
-          // The gateway said no. The daily limit pauses sending until the next UTC day. An outage or a
-          // gateway that does not have the route yet (404) is retried next pass; a refusal of this request is not.
-          if (res.status === 429) { next.pausedUntil = nextUtcDay(now).toISOString(); sessionDone = false; stopped = true; break; }
-          if (res.status === 404 || res.status >= 500) { sessionDone = false; stopped = true; break; }
-          if (res.status === 403 || res.status === 401) { stopped = true; break; }
+        const candidate: Candidate = { file, ref, at, ruleId: f.rule_id!, severity: f.severity! };
+        for (const [mode, ids] of [["now", deliveries.now], ["digest", deliveries.digest]] as const) {
+          if (ids.length === 0 || done?.has(`${ref}|${mode}`)) continue;
+          const key = `${mode}|${ids.join(",")}`;
+          const unit = units.get(key) ?? { mode, ids, items: [] };
+          unit.items.push(candidate);
+          units.set(key, unit);
         }
-        if (stopped) break;
-        progress = f.end ?? progress;
-        accepted.clear();
       }
-      next.sessions[file] = sessionDone ? appended.next : progress;
-      if (sessionDone || accepted.size === 0) delete next.accepted?.[file];
-      else if (next.accepted) next.accepted[file] = [...accepted];
-      if (stopped) break;
     }
-    if (next.accepted && Object.keys(next.accepted).length === 0) delete next.accepted;
+
+    const markAccepted = (c: Candidate, mode: string): void => {
+      const keys = accepted.get(c.file) ?? new Set<string>();
+      keys.add(`${c.ref}|${mode}`);
+      accepted.set(c.file, keys);
+    };
+    /** One request. "ok" is taken, "refused" will not be taken however often it is sent, "retry" is tried next pass. */
+    const post = async (route: "/api/v1/notify/findings" | "/api/v1/notify/finding", body: unknown): Promise<"ok" | "refused" | "missing" | "retry"> => {
+      requests++;
+      let res: Response;
+      try {
+        res = await (opts.fetchFn ?? fetch)(`${apiUrl}${route}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+      } catch {
+        stopped = true; return "retry";
+      }
+      if (res.ok) return "ok";
+      // The gateway said no. The daily limit pauses sending until the next UTC day. An outage, or a gateway
+      // that does not have the route yet (404), is retried next pass; a refusal of this request is not.
+      if (res.status === 429) { next.pausedUntil = nextUtcDay(now).toISOString(); stopped = true; return "retry"; }
+      if (res.status === 404) return "missing";
+      if (res.status >= 500 || res.status === 403 || res.status === 401) { stopped = true; return "retry"; }
+      return "refused";
+    };
+
+    for (const unit of units.values()) {
+      if (stopped) break;
+      let rest = unit.items;
+      const useBatch = !next.batchRetryAt || now.getTime() >= Date.parse(next.batchRetryAt);
+      if (useBatch) {
+        // One request per 50 rule and severity pairs, nearly always one in all.
+        const byGroup = new Map<string, Candidate[]>();
+        for (const c of unit.items) byGroup.set(`${c.ruleId}|${c.severity}`, [...(byGroup.get(`${c.ruleId}|${c.severity}`) ?? []), c]);
+        const groups = [...byGroup.values()];
+        let used = 0;
+        for (let i = 0; i < groups.length && !stopped; i += MAX_GROUPS_PER_REQUEST) {
+          const chunk = groups.slice(i, i + MAX_GROUPS_PER_REQUEST);
+          const items = chunk.flat();
+          if (requests >= MAX_REQUESTS_PER_PASS) { stopped = true; break; }
+          const newest = Math.max(...items.map((c) => c.at));
+          const outcome = await post("/api/v1/notify/findings", {
+            occurred_at: new Date(newest).toISOString(),
+            mode: unit.mode,
+            destination_ids: unit.ids,
+            groups: chunk.map((g) => {
+              const byNewest = [...g].sort((a, b) => b.at - a.at);
+              return { rule_id: g[0]!.ruleId, severity: g[0]!.severity, count: g.length, refs: byNewest.slice(0, MAX_REFS_PER_GROUP).map((c) => c.ref) };
+            }),
+          });
+          if (outcome === "ok") { sent++; for (const c of items) markAccepted(c, unit.mode); used = i + chunk.length; continue; }
+          if (outcome === "retry") break;
+          // 404: an older gateway. Anything else refused: send this chunk finding by finding to isolate the one it dislikes.
+          if (outcome === "missing") next.batchRetryAt = new Date(now.getTime() + BATCH_RETRY_MS).toISOString();
+          rest = groups.slice(used).flat();
+          used = -1;
+          break;
+        }
+        if (used >= 0) rest = [];
+        if (stopped) continue;
+      }
+      for (const c of rest) {
+        if (requests >= MAX_REQUESTS_PER_PASS) { stopped = true; break; }
+        const outcome = await post("/api/v1/notify/finding", {
+          rule_id: c.ruleId,
+          severity: c.severity,
+          occurred_at: new Date(c.at).toISOString(),
+          finding_ref: c.ref,
+          mode: unit.mode,
+          destination_ids: unit.ids,
+        });
+        if (outcome === "ok") sent++;
+        if (outcome === "retry" || outcome === "missing") { stopped = true; break; }
+        markAccepted(c, unit.mode);
+      }
+    }
+
+    // A pass that finished moves every session to the end of what it read. One that stopped leaves them where
+    // they were and keeps the findings the gateway took, so the next pass sends only the rest.
+    next.accepted = {};
+    for (const [file, end] of reachedEnd) {
+      if (!stopped) { next.sessions[file] = end; continue; }
+      const keys = accepted.get(file);
+      if (keys && keys.size > 0) next.accepted[file] = [...keys];
+    }
+    if (Object.keys(next.accepted).length === 0) delete next.accepted;
     await writeState(home, next);
     return { outcome: stopped ? "stopped" : "done", sent };
   } catch {

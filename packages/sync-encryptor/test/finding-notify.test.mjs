@@ -51,9 +51,13 @@ async function seed() {
   assert.equal(r.outcome, "seeded");
 }
 
-function fakeFetch(status = 200) {
+// By default a gateway from before the grouped route: that route answers 404 and is not recorded, so
+// the tests of the per-finding requests read the same as before. fakeFetch(status, true) is a current
+// gateway, where every request is recorded and `status` (a code, or a function of the request count) answers it.
+function fakeFetch(status = 200, grouped = false) {
   const calls = [];
   const fn = async (url, init) => {
+    if (!grouped && String(url).endsWith("/notify/findings")) return new Response("{}", { status: 404 });
     calls.push({ url, headers: init.headers, body: JSON.parse(init.body) });
     return new Response("{}", { status: typeof status === "function" ? status(calls.length) : status });
   };
@@ -288,5 +292,163 @@ describe("notification rules", () => {
     const d = deliveriesFor([rule], { severity: "HIGH", rule_id: "R", category: "c" }, () => false, 0);
     assert.deepEqual(d.now, ["chan"]);
     assert.deepEqual(d.digest.sort(), ["account_email", "in_app"]);
+  });
+});
+
+describe("grouped requests", () => {
+  const ref = (id, rule = "RULE_ONE") => findingRef({ session_id: "s1", related_event_id: id, rule_id: rule });
+  const at = (msAgo) => new Date(Date.now() - msAgo).toISOString();
+
+  it("sends one request for a whole pass, with a count and the newest three references per rule and severity", async () => {
+    await credentials();
+    await seed();
+    await appendFile(path.join(logRoot, SESSION),
+      [1, 2, 3, 4, 5].map((n) => line(finding({ related_event_id: `c${n}`, occurred_at: at((6 - n) * 60_000) }))).join("") +
+      line(finding({ related_event_id: "h1", severity: "HIGH", rule_id: "RULE_TWO", occurred_at: at(30_000) })));
+    const f = fakeFetch(200, true);
+    const r = await sendFindingNotifications(home, { logRoot, fetchFn: f.fn });
+    assert.equal(r.outcome, "done");
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0].url, "http://api.case.invalid/api/v1/notify/findings");
+    assert.equal(f.calls[0].headers.Authorization, "Bearer omx_test_case");
+    const body = f.calls[0].body;
+    assert.deepEqual(Object.keys(body).sort(), ["destination_ids", "groups", "mode", "occurred_at"]);
+    assert.equal(body.mode, "digest");
+    assert.deepEqual(body.destination_ids, ["account_email", "in_app"]);
+    assert.equal(body.groups.length, 2);
+    const one = body.groups.find((g) => g.rule_id === "RULE_ONE");
+    assert.deepEqual(Object.keys(one).sort(), ["count", "refs", "rule_id", "severity"]);
+    assert.equal(one.count, 5);
+    assert.equal(one.severity, "CRITICAL");
+    assert.deepEqual(one.refs, [ref("c5"), ref("c4"), ref("c3")]);
+    assert.deepEqual(body.groups.find((g) => g.rule_id === "RULE_TWO"), { rule_id: "RULE_TWO", severity: "HIGH", count: 1, refs: [ref("h1", "RULE_TWO")] });
+    assert.ok(Math.abs(Date.parse(body.occurred_at) - (Date.now() - 30_000)) < 5000);
+    assert.ok(!JSON.stringify(body).includes("id_rsa"));
+    // A second pass sees nothing new.
+    assert.equal((await sendFindingNotifications(home, { logRoot, fetchFn: f.fn })).sent, 0);
+    assert.equal(f.calls.length, 1);
+  });
+
+  it("sends one request per mode and destination list", async () => {
+    await rules([
+      { id: "r1", name: "Chat", match: { severities: ["CRITICAL"] }, channels: ["chan-1"], mode: "now" },
+      { id: "r2", name: "Digest", match: { severities: ["HIGH", "CRITICAL"] }, channels: ["account_email"], mode: "digest" },
+    ]);
+    await credentials("pro");
+    await seed();
+    await appendFile(path.join(logRoot, SESSION),
+      line(finding({ related_event_id: "c1" })) + line(finding({ related_event_id: "c2" })) + line(finding({ related_event_id: "h1", severity: "HIGH" })));
+    const f = fakeFetch(200, true);
+    await sendFindingNotifications(home, { logRoot, fetchFn: f.fn });
+    const byMode = Object.fromEntries(f.calls.map((c) => [c.body.mode, c.body]));
+    assert.equal(f.calls.length, 2);
+    assert.deepEqual(byMode.now.destination_ids, ["chan-1"]);
+    assert.deepEqual(byMode.now.groups.map((g) => [g.severity, g.count]), [["CRITICAL", 2]]);
+    assert.deepEqual(byMode.digest.destination_ids, ["account_email"]);
+    assert.deepEqual(byMode.digest.groups.map((g) => [g.severity, g.count]).sort(), [["CRITICAL", 2], ["HIGH", 1]]);
+  });
+
+  it("splits more than 50 rule and severity pairs into several requests", async () => {
+    await credentials();
+    await seed();
+    await appendFile(path.join(logRoot, SESSION),
+      Array.from({ length: 51 }, (_, n) => line(finding({ related_event_id: `c${n}`, rule_id: `RULE_${n}` }))).join(""));
+    const f = fakeFetch(200, true);
+    await sendFindingNotifications(home, { logRoot, fetchFn: f.fn });
+    assert.deepEqual(f.calls.map((c) => c.body.groups.length), [50, 1]);
+  });
+
+  it("falls back to one request per finding on a 404 and stops asking for a day", async () => {
+    await credentials();
+    await seed();
+    await appendFile(path.join(logRoot, SESSION), line(finding({ related_event_id: "c1" })) + line(finding({ related_event_id: "c2" })));
+    const all = [];
+    const old = async (url, init) => {
+      all.push(String(url).replace("http://api.case.invalid/api/v1/notify/", ""));
+      return new Response("{}", { status: String(url).endsWith("/findings") ? 404 : 200 });
+    };
+    const first = await sendFindingNotifications(home, { logRoot, fetchFn: old });
+    assert.equal(first.outcome, "done");
+    assert.equal(first.sent, 2);
+    assert.deepEqual(all, ["findings", "finding", "finding"]);
+    // Later in the day the grouped route is not tried again.
+    await appendFile(path.join(logRoot, SESSION), line(finding({ related_event_id: "c3" })));
+    all.length = 0;
+    await sendFindingNotifications(home, { logRoot, fetchFn: old });
+    assert.deepEqual(all, ["finding"]);
+    // A day on it is tried again.
+    await appendFile(path.join(logRoot, SESSION), line(finding({ related_event_id: "c4", occurred_at: new Date(Date.now() + 25 * 3_600_000 - 1000).toISOString() })));
+    all.length = 0;
+    const tomorrow = () => new Date(Date.now() + 25 * 3_600_000);
+    await sendFindingNotifications(home, { logRoot, fetchFn: old, now: tomorrow });
+    assert.equal(all[0], "findings");
+  });
+
+  it("retries the whole request on an outage and then sends it once", async () => {
+    await credentials();
+    await seed();
+    await appendFile(path.join(logRoot, SESSION), line(finding({ related_event_id: "c1" })) + line(finding({ related_event_id: "c2" })));
+    const down = fakeFetch(503, true);
+    assert.equal((await sendFindingNotifications(home, { logRoot, fetchFn: down.fn })).outcome, "stopped");
+    assert.equal(down.calls.length, 1);
+    const up = fakeFetch(200, true);
+    const r = await sendFindingNotifications(home, { logRoot, fetchFn: up.fn });
+    assert.equal(r.sent, 1);
+    assert.equal(up.calls[0].body.groups[0].count, 2);
+    const done = fakeFetch(200, true);
+    await sendFindingNotifications(home, { logRoot, fetchFn: done.fn });
+    assert.equal(done.calls.length, 0);
+  });
+
+  it("does not resend the mode the gateway accepted when the other failed", async () => {
+    await rules([
+      { id: "r1", name: "Chat", match: { severities: ["CRITICAL"] }, channels: ["chan-1"], mode: "now" },
+      { id: "r2", name: "Mail", match: { severities: ["CRITICAL"] }, channels: ["account_email"], mode: "digest" },
+    ]);
+    await credentials("pro");
+    await seed();
+    await appendFile(path.join(logRoot, SESSION), line(finding({ related_event_id: "c1" })));
+    const partial = fakeFetch((n) => (n === 1 ? 200 : 503), true);
+    assert.equal((await sendFindingNotifications(home, { logRoot, fetchFn: partial.fn })).outcome, "stopped");
+    // A finding arrives before the retry; the first one is not counted again for the mode that took it.
+    await appendFile(path.join(logRoot, SESSION), line(finding({ related_event_id: "c2" })));
+    const retry = fakeFetch(200, true);
+    await sendFindingNotifications(home, { logRoot, fetchFn: retry.fn });
+    const modes = Object.fromEntries(retry.calls.map((c) => [c.body.mode, c.body.groups[0]]));
+    assert.equal(modes[partial.calls[0].body.mode].count, 1);
+    assert.equal(modes[partial.calls[0].body.mode].refs[0], ref("c2"));
+    const other = partial.calls[0].body.mode === "now" ? "digest" : "now";
+    assert.equal(modes[other].count, 2);
+  });
+
+  it("pauses until the next UTC day after a daily-limit 429", async () => {
+    await credentials();
+    await seed();
+    await appendFile(path.join(logRoot, SESSION), line(finding()));
+    const limited = fakeFetch(429, true);
+    const r = await sendFindingNotifications(home, { logRoot, fetchFn: limited.fn, now: () => new Date() });
+    assert.equal(r.outcome, "stopped");
+    const same = fakeFetch(200, true);
+    assert.equal((await sendFindingNotifications(home, { logRoot, fetchFn: same.fn })).outcome, "stopped");
+    assert.equal(same.calls.length, 0);
+  });
+
+  it("sends a refused request's findings one at a time and moves on", async () => {
+    await credentials();
+    await seed();
+    await appendFile(path.join(logRoot, SESSION), line(finding({ related_event_id: "c1" })) + line(finding({ related_event_id: "c2" })));
+    const seen = [];
+    const picky = async (url, init) => {
+      const body = JSON.parse(init.body);
+      seen.push(String(url).split("/").pop());
+      return new Response("{}", { status: String(url).endsWith("/findings") || body.finding_ref === ref("c1") ? 400 : 200 });
+    };
+    const r = await sendFindingNotifications(home, { logRoot, fetchFn: picky });
+    assert.equal(r.outcome, "done");
+    assert.equal(r.sent, 1);
+    assert.deepEqual(seen, ["findings", "finding", "finding"]);
+    const done = fakeFetch(200, true);
+    await sendFindingNotifications(home, { logRoot, fetchFn: done.fn });
+    assert.equal(done.calls.length, 0);
   });
 });
