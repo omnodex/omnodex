@@ -127,6 +127,19 @@
         "body:destination_ids[]": { "class": "metadata", "why": "Where to deliver: the account email, the dashboard list or one of the account's own channel IDs" }
       }
     },
+    "POST /api/v1/notify/findings": {
+      "sender": "Finding notifications for a whole pass, grouped by rule and severity, sent instead of one request per finding",
+      "auth": "bearer",
+      "fields": {
+        "body:occurred_at": { "class": "metadata", "why": "When the newest finding in the request happened" },
+        "body:mode": { "class": "protocol", "why": "Whether to post now or hold for the digest" },
+        "body:destination_ids[]": { "class": "metadata", "why": "Where to deliver: the account email, the dashboard list or one of the account's own channel IDs" },
+        "body:groups[].rule_id": { "class": "metadata", "why": "The rule that raised the findings, so the message can name it. A rule ID, never anything a finding matched" },
+        "body:groups[].severity": { "class": "metadata", "why": "The findings' effective severity, which the service uses to apply the Hosted and Pro levels" },
+        "body:groups[].count": { "class": "metadata", "why": "How many findings of this rule and severity the pass found, so the notice can show a hit count" },
+        "body:groups[].refs[]": { "class": "metadata", "why": "Up to three one-way references (24 hex digits of a hash of the session, call and rule), newest first, so the dashboard can open the finding from the person's own decrypted data. The service cannot reverse them" }
+      }
+    },
     "POST /api/v1/sync/monitoring/heartbeat": {
       "sender": "Monitoring heartbeat (whether monitoring is still in place)",
       "auth": "bearer",
