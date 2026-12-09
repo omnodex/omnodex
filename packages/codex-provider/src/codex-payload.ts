@@ -268,7 +268,9 @@ export function mapCodexPayload(
         response_bytes: estimateResponseBytes(payload.tool_response),
       };
       // Scanned for credentials, then replaced by markers, before writing.
-      out.push(attachOutputScan(completed, payload.tool_response));
+      // A patch's result reports the files it changed, not their content;
+      // the patch itself is the call's input, which is scanned already.
+      out.push(payload.tool_name === "apply_patch" ? completed : attachOutputScan(completed, payload.tool_response));
       out.push(...applyPatchFileEvents(payload, base, options.newEventId));
       return out;
     }

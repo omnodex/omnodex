@@ -69,7 +69,9 @@ export function outputCredentialMarkers(text: string, fingerprint: (value: strin
 /**
  * A completed call as it is written: the result text it carried for
  * scanning replaced by the markers of the credentials in it, and any
- * credential in its error message masked. If that fails, both are dropped.
+ * credential in its error message masked. A failed call's error message
+ * holds what the tool printed, so its credentials count as shown too.
+ * If that fails, both are dropped.
  */
 function maskCompletion<T extends TraceEvent>(event: T, fingerprint: (value: string) => string): T {
   const e = event as T & { output_scan?: unknown; output_credentials?: string[]; error_message?: unknown };
@@ -78,8 +80,14 @@ function maskCompletion<T extends TraceEvent>(event: T, fingerprint: (value: str
   try {
     const out = { ...rest } as T & { output_credentials?: string[]; error_message?: string };
     const markers = typeof scan === "string" ? outputCredentialMarkers(scan, fingerprint) : [];
+    if (typeof e.error_message === "string") {
+      for (const marker of outputCredentialMarkers(e.error_message, fingerprint)) {
+        if (markers.length >= MAX_OUTPUT_CREDENTIALS) break;
+        if (!markers.includes(marker)) markers.push(marker);
+      }
+      out.error_message = maskSecretsInText(e.error_message, fingerprint);
+    }
     if (markers.length) out.output_credentials = markers;
-    if (typeof e.error_message === "string") out.error_message = maskSecretsInText(e.error_message, fingerprint);
     return out;
   } catch {
     const { error_message: _, ...bare } = rest as typeof rest & { error_message?: unknown };

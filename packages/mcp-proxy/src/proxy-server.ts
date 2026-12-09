@@ -184,7 +184,12 @@ export async function runProxyServer(opts: ProxyServerOptions): Promise<void> {
   // Every later event carries the platform too, so a reader that sees a
   // session only from its tool calls still knows where it came from.
   let platform: PlatformKind | undefined = asPlatform(process.env.OMNODEX_PLATFORM);
-  const tagged: EmitFn = (event) => emit(platform ? { ...event, platform } : event);
+  // Tagged in place: a copy would drop the result text a completed call
+  // carries, as a hidden field, until masking turns it into markers.
+  const tagged: EmitFn = (event) => {
+    if (platform) event.platform = platform;
+    return emit(event);
+  };
   let started: Promise<void> | null = null;
   const startSession = (): Promise<void> => {
     started ??= (async () => {

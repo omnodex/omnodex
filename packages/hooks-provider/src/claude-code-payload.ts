@@ -36,6 +36,14 @@ import type {
 import { SCHEMA_VERSION, splitMcpToolName } from "@omnodex/shared";
 import { attachOutputScan } from "@omnodex/analyzer/capture";
 
+/**
+ * Tools whose result echoes what the agent sent and the file it changed
+ * (Write's content, Edit's old and new strings and the whole original file)
+ * rather than showing the model anything new. Their results are not scanned
+ * for credentials: the call's parameters already are.
+ */
+const ECHO_RESULT_TOOLS: ReadonlySet<string> = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
+
 // Kept as a compatibility export for consumers that previously imported the
 // parser from this package. New code should import it from @omnodex/shared.
 export { splitMcpToolName } from "@omnodex/shared";
@@ -305,7 +313,9 @@ export function mapClaudeCodePayload(
         response_bytes: estimateResponseBytes(payload.tool_response),
       };
       // Scanned for credentials, then replaced by markers, before writing.
-      out.push(attachOutputScan(completed, payload.tool_response));
+      // A file edit's result echoes the input and the file on disk, which
+      // the model is not shown, so it is not scanned.
+      out.push(ECHO_RESULT_TOOLS.has(payload.tool_name) ? completed : attachOutputScan(completed, payload.tool_response));
 
       const fsEvent = maybeFilesystemEvent(
         payload.tool_name,

@@ -140,6 +140,18 @@ test("a credential in a completed call's error message is masked", async () => {
   assert.match(out.error_message, /\[omnodex:secret:github-pat:/);
 });
 
+test("a failed call's error message counts as shown: its credentials join the result's markers, once each", async () => {
+  const [out] = await maskCaptured([completedEvent({ status: "error", error_message: `printed ${FAKE.github} then exited 1` })], HOME);
+  assert.equal(out.output_credentials.length, 1);
+  assert.equal(parseSecretMarker(out.output_credentials[0]).type, "github-pat");
+  assert.ok(out.error_message.includes(out.output_credentials[0]), "the same marker as the masked message");
+
+  const both = attachOutputScan(completedEvent({ status: "error", error_message: `failed: ${FAKE.github}` }), `{"content":"${FAKE.github} ${FAKE.aws}"}`);
+  const [merged] = await maskCaptured([both], HOME);
+  assert.equal(merged.output_credentials.length, 2, "the result's two, the error's one not counted again");
+  assert.ok(!JSON.stringify(merged).includes(FAKE.github));
+});
+
 test("a completed call with nothing to scan is written as it is", () => {
   const event = completedEvent({});
   assert.equal(maskEventSecrets(event, fp), event);
