@@ -93,12 +93,16 @@ export {
   CAPTURE_TIMEOUT_ENV,
   DEFAULT_CAPTURE_TIMEOUT_MS,
   CaptureTimeoutError,
+  OUTPUT_SCAN_LIMIT,
+  outputScanText,
+  attachOutputScan,
+  judgedForm,
 } from "./capture.js";
 export type { JudgeCapturedOptions } from "./capture.js";
 export { createWorkspaceResolver, gitRoots, configuredRoots } from "./workspace.js";
 export { openMachineState, memoryMachineState, reachedHosts, KNOWN_MCP_SERVERS_FILE, KNOWN_DESTINATIONS_FILE } from "./machine-state.js";
 export type { MachineState, SeenResult } from "./machine-state.js";
-export { maskEventSecrets, maskSecretsInText } from "./mask-secrets.js";
+export { maskEventSecrets, maskSecretsInText, outputCredentialMarkers, MAX_OUTPUT_CREDENTIALS } from "./mask-secrets.js";
 export { SECRET_MARKER_PREFIX, findSecretMarkers, parseSecretMarker, displayHint, secretMarker, secretHint } from "./secret-marker.js";
 export { KNOWN_SECRETS_FILE, KNOWN_SECRETS_KEY_FILE, credentialFingerprinter, CREDENTIAL_FINGERPRINT_LENGTH } from "./known-secrets.js";
 export type { WorkspaceRootsFn } from "./workspace.js";

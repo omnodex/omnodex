@@ -46,7 +46,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { Buffer } from "node:buffer";
 import { applyCapturePause, EventLog, isPauseMarker, newEventId, readJsonlTail, sessionModelChangedIfChanged, sessionRenamedIfChanged, withProjectRemote } from "@omnodex/event-log";
-import { CaptureTimeoutError, captureDetectEnabled, judgeCaptured, maskCaptured } from "@omnodex/analyzer/capture";
+import { CaptureTimeoutError, captureDetectEnabled, judgeCaptured, judgedForm, maskCaptured } from "@omnodex/analyzer/capture";
 import { enforceCapturedCall, stampCaptured } from "@omnodex/analyzer/stamp";
 import type { TraceEvent } from "@omnodex/shared";
 import type { ClaudeCodeHookPayload } from "../claude-code-payload.js";
@@ -224,7 +224,7 @@ async function main(): Promise<number> {
     // Judged even while recording is paused, so a pause never switches
     // guardrails off; what a pause keeps out of the log is dropped below.
     const findings = captureDetectEnabled()
-      ? await judgeCaptured(events.filter((e) => !isPauseMarker(e)), {
+      ? await judgeCaptured(judgedForm(events.filter((e) => !isPauseMarker(e)), written), {
           newEventId,
           onError: (err) => {
             failure = err instanceof CaptureTimeoutError ? "timeout" : "error";

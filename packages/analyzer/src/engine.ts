@@ -31,8 +31,9 @@
  *   Long-running hosts call endSession() when a session ends to release it.
  */
 
-import type { RiskSeverity, ServerObservedEvent, ToolInvokedEvent } from "@omnodex/shared";
+import type { RiskSeverity, ServerObservedEvent, ToolCompletedEvent, ToolInvokedEvent } from "@omnodex/shared";
 import type { ServerDrift } from "./machine-state.js";
+import { parseSecretMarker, type SecretMarker } from "./secret-marker.js";
 import type {
   Condition,
   EvaluationContext,
@@ -133,6 +134,9 @@ function evaluateCondition(
       return evaluateRememberedSecret(event, context);
     case "server_drift":
       // Judges server.observed events, in evaluateObservation.
+      return [];
+    case "output_credential":
+      // Judges tool.completed events, in evaluateCompletion.
       return [];
     case "rate_threshold":
       // Handled specially in the rule loop (needs rule_id for state key).
@@ -313,6 +317,39 @@ export class RuleEngine {
       this.windows.set(event.session_id, window);
     }
 
+    return findings;
+  }
+
+  /**
+   * Evaluate the output_credential rules against a tool.completed event.
+   * A rule matches when every condition is output_credential and the
+   * result showed a credential. The finding carries the markers, never a
+   * value, and anchors on the call.
+   */
+  evaluateCompletion(event: ToolCompletedEvent): RiskFinding[] {
+    const sightings = (event.output_credentials ?? [])
+      .map((marker) => ({ marker, parsed: parseSecretMarker(marker) }))
+      .filter((s): s is { marker: string; parsed: SecretMarker } => s.parsed !== undefined);
+    if (sightings.length === 0) return [];
+    const findings: RiskFinding[] = [];
+    for (const rule of this.rules) {
+      if (!rule.event_types.includes(event.event_type)) continue;
+      if (rule.conditions.length === 0 || !rule.conditions.every((c) => c.type === "output_credential")) continue;
+      const ctx: MatchContext = {
+        tool_name: "",
+        mcp_server: "",
+        credential_types: [...new Set(sightings.map((s) => s.parsed.type))],
+      };
+      findings.push({
+        severity: rule.severity,
+        category: rule.category,
+        description: renderTemplate(rule.description_template, ctx),
+        rule_id: rule.rule_id,
+        tier: rule.tier,
+        evidence: { steps: [], output_credentials: sightings.map((s) => s.marker) },
+        credential_fingerprints: [...new Set(sightings.map((s) => s.parsed.fingerprint))],
+      });
+    }
     return findings;
   }
 

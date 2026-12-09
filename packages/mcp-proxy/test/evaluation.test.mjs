@@ -21,6 +21,7 @@ import { createProxyEvaluation, loadProxyEvaluator } from "../dist/evaluation.js
 import { MCPProxy } from "../dist/mcp-proxy.js";
 import { ProxyConfigSchema } from "../dist/config.js";
 import { installModule } from "../../analyzer/test/helpers/make-module.mjs";
+import { FAKE } from "../../analyzer/test/fixtures/credentials.mjs";
 
 const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
 const MOCK_SERVER = path.join(__dirname, "helpers", "mock-mcp-server.mjs");
@@ -231,7 +232,7 @@ function makeConfig(env = {}) {
   });
 }
 
-async function callThroughProxy(loadEvaluator, config = makeConfig()) {
+async function callThroughProxy(loadEvaluator, config = makeConfig(), clientName = "evaluation-test") {
   const proxy = new MCPProxy(config, {
     home,
     projectPath: "/home/case/project",
@@ -244,7 +245,7 @@ async function callThroughProxy(loadEvaluator, config = makeConfig()) {
   });
   let text;
   try {
-    const client = new Client({ name: "evaluation-test", version: "0.0.0" }, {});
+    const client = new Client({ name: clientName, version: "0.0.0" }, {});
     await client.connect(new StreamableHTTPClientTransport(new URL(proxy.httpUrl())));
     for (let i = 0; i < 100; i++) {
       const { tools } = await client.listTools();
@@ -268,6 +269,40 @@ test("MCPProxy records a finding for a proxied call that matches a rule", async 
   assert.equal(risk.length, 1);
   const invoked = events.find((e) => e.event_type === "tool.invoked");
   assert.equal(risk[0].related_event_id, invoked.tool_call_id);
+});
+
+test("MUST_FIRE: a proxied result that shows a credential is written as markers and raises a finding", async () => {
+  const { events, text } = await callThroughProxy(undefined, makeConfig({ MOCK_RESULT_TEXT: `aws_access_key_id=${FAKE.aws}` }));
+  assert.ok(text.includes(FAKE.aws), "the agent still gets the result as the server sent it");
+  const json = JSON.stringify(events);
+  assert.ok(!json.includes(FAKE.aws), "no value in what the proxy wrote");
+  assert.ok(!json.includes("output_scan"), "no result text in what the proxy wrote");
+  const completed = events.find((e) => e.event_type === "tool.completed");
+  assert.equal(completed.output_credentials.length, 1);
+  assert.match(completed.output_credentials[0], /^\[omnodex:secret:aws-key:/);
+  const risk = events.filter((e) => e.event_type === "risk.detected" && e.rule_id === "RULE_CREDENTIAL_IN_OUTPUT");
+  assert.equal(risk.length, 1);
+  assert.equal(risk[0].related_event_id, completed.tool_call_id);
+  assert.deepEqual(risk[0].evidence.output_credentials, completed.output_credentials);
+});
+
+// A client the proxy recognizes gets every event tagged with its platform;
+// the tag must not cost the result its scan.
+test("MUST_FIRE: a result for a recognized client is scanned too", async () => {
+  const { events } = await callThroughProxy(undefined, makeConfig({ MOCK_RESULT_TEXT: `aws_access_key_id=${FAKE.aws}` }), "claude-code");
+  assert.ok(!JSON.stringify(events).includes(FAKE.aws), "no value in what the proxy wrote");
+  const completed = events.find((e) => e.event_type === "tool.completed");
+  assert.equal(completed.platform, "claude-code");
+  assert.equal(completed.output_credentials?.length, 1);
+  assert.equal(events.filter((e) => e.rule_id === "RULE_CREDENTIAL_IN_OUTPUT").length, 1);
+});
+
+test("MUST_NOT_FIRE: a proxied result with no credential has no markers and no finding", async () => {
+  const { events } = await callThroughProxy();
+  const completed = events.find((e) => e.event_type === "tool.completed");
+  assert.equal(completed.output_credentials, undefined);
+  assert.ok(!JSON.stringify(events).includes("output_scan"));
+  assert.equal(events.filter((e) => e.rule_id === "RULE_CREDENTIAL_IN_OUTPUT").length, 0);
 });
 
 test("MCPProxy answers the tool call normally when the evaluator throws", async () => {

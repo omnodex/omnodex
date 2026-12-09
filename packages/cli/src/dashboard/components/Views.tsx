@@ -254,7 +254,7 @@ function credentialClass(type: string): string {
 }
 
 export function CredentialLedger({ view, utc, onSelect }: { view: SessionView; utc: boolean; onSelect: (d: Detail) => void }): React.JSX.Element {
-  const groups = groupedLedger(view.toolCalls);
+  const groups = groupedLedger(view.toolCalls, view.riskEvents);
   const [open, setOpen] = useState<string | null>(null);
   return (
     <div className="panel">
@@ -264,7 +264,7 @@ export function CredentialLedger({ view, utc, onSelect }: { view: SessionView; u
       </div>
       <div className="panel-body-scroll">
         {groups.length === 0 ? (
-          <div className="empty-state"><div className="icon">🔒</div>No credentials detected in tool parameters.</div>
+          <div className="empty-state"><div className="icon">🔒</div>No credentials detected in tool parameters or results.</div>
         ) : (
           <table className="cred-table">
             <thead><tr><th>Type</th><th>Value</th><th>Uses</th><th>Last seen</th></tr></thead>
@@ -282,8 +282,8 @@ export function CredentialLedger({ view, utc, onSelect }: { view: SessionView; u
                       <td colSpan={4}>
                         <ul>
                           {g.uses.map((u) => (
-                            <li key={u.toolCallId} onClick={() => onSelect({ kind: "call", id: u.toolCallId })}>
-                              {formatWithTz(u.at, utc)} · {u.tool} · {u.server}
+                            <li key={`${u.role}:${u.toolCallId}`} onClick={() => onSelect({ kind: "call", id: u.toolCallId })}>
+                              {formatWithTz(u.at, utc)} · {u.tool || "tool"} · {u.server || "unknown"} · {u.role === "output" ? "shown in result" : "sent"}
                             </li>
                           ))}
                         </ul>

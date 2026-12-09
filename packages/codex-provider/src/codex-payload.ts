@@ -42,6 +42,7 @@ import type {
   TraceEvent,
 } from "@omnodex/shared";
 import { SCHEMA_VERSION, splitMcpToolName } from "@omnodex/shared";
+import { attachOutputScan } from "@omnodex/analyzer/capture";
 
 // ---------------------------------------------------------------------------
 // Payload types
@@ -266,7 +267,10 @@ export function mapCodexPayload(
         status: "success",
         response_bytes: estimateResponseBytes(payload.tool_response),
       };
-      out.push(completed);
+      // Scanned for credentials, then replaced by markers, before writing.
+      // A patch's result reports the files it changed, not their content;
+      // the patch itself is the call's input, which is scanned already.
+      out.push(payload.tool_name === "apply_patch" ? completed : attachOutputScan(completed, payload.tool_response));
       out.push(...applyPatchFileEvents(payload, base, options.newEventId));
       return out;
     }

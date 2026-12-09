@@ -249,3 +249,54 @@ export function guardrailsCases(test, assert, { shim, host, sensitiveRead, passO
     assert.equal(result.stdout, passOutput);
   });
 }
+
+/**
+ * The tool-result credential cases a shim that scans results must pass:
+ * a result that shows tokens is written and pushed with markers only, and
+ * raises one finding that carries the markers; a clean result raises none.
+ *
+ *   shim         path to the built shim
+ *   postToolUse  (sessionId, stdout) => { payload, args } for a PostToolUse
+ *                of a shell call whose output is `stdout`
+ *   secrets      fake credential values, at least one, that must never be
+ *                written or pushed
+ */
+export function outputCredentialCases(test, assert, { shim, postToolUse, secrets }) {
+  const stdout = `  "env": {\n${secrets.map((s, i) => `    "TOKEN_${i}": "${s}"`).join(",\n")}\n  },`;
+
+  test("MUST_FIRE: a result that shows credentials is recorded as markers and raises a finding", async (t) => {
+    const s = await scratch(t);
+    const { payload, args } = postToolUse("s-output-1", stdout);
+    const result = await runShim(shim, s, payload, { args });
+    assert.equal(result.code, 0, result.stderr);
+    const logged = await loggedEvents(s.home);
+    const pushed = await pushedEvents(s.pushLog);
+    for (const [where, events] of [["log", logged], ["push", pushed]]) {
+      const json = JSON.stringify(events);
+      for (const secret of secrets) assert.ok(!json.includes(secret), `no value in the ${where}`);
+      assert.ok(!json.includes("output_scan"), `no result text in the ${where}`);
+      const completed = events.find((e) => e.event_type === "tool.completed");
+      assert.ok(completed, `a completed call in the ${where}`);
+      assert.equal(completed.output_credentials?.length, secrets.length, where);
+      for (const m of completed.output_credentials) assert.match(m, /^\[omnodex:secret:[a-z0-9-]+:/);
+    }
+    const findings = findingsIn(logged).filter((f) => f.rule_id === "RULE_CREDENTIAL_IN_OUTPUT");
+    assert.equal(findings.length, 1, JSON.stringify(findingsIn(logged)));
+    assert.equal(findings[0].related_event_id, payload.tool_use_id ?? findings[0].related_event_id);
+    assert.equal(findings[0].evidence.output_credentials.length, secrets.length);
+    assert.ok(findingsIn(pushed).some((f) => f.rule_id === "RULE_CREDENTIAL_IN_OUTPUT"), "the finding is pushed");
+  });
+
+  test("MUST_NOT_FIRE: a clean result has no markers and raises no finding", async (t) => {
+    const s = await scratch(t);
+    const { payload, args } = postToolUse("s-output-2", "total 0\nREADME.md");
+    const result = await runShim(shim, s, payload, { args });
+    assert.equal(result.code, 0, result.stderr);
+    const logged = await loggedEvents(s.home);
+    const completed = logged.find((e) => e.event_type === "tool.completed");
+    assert.ok(completed);
+    assert.equal(completed.output_credentials, undefined);
+    assert.ok(!JSON.stringify(logged).includes("output_scan"));
+    assert.deepEqual(findingsIn(logged).filter((f) => f.rule_id === "RULE_CREDENTIAL_IN_OUTPUT"), []);
+  });
+}
