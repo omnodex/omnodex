@@ -74,9 +74,12 @@ export function findCredentials(
     }
   }
   // A credential masked at capture reads as one of its type, with the marker
-  // as its value.
+  // as its value, but only for patterns that look for that type: a rule
+  // about wallet commands or reverse shells must not match a masked token.
   if (text.includes(SECRET_MARKER_PREFIX)) {
+    const types = new Set(patterns.map((p) => p.type));
     for (const { marker, type } of findSecretMarkers(text)) {
+      if (!types.has(type)) continue;
       if (!found.some((c) => c.value === marker)) found.push({ type, value: marker });
     }
   }
