@@ -24,7 +24,14 @@ import { webcrypto, randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
-import { computeMachineId, sealedMachineLabel, sealedText } from "@omnodex/sync-encryptor";
+import {
+  apiUrlAfterDeviceReply,
+  computeMachineId,
+  resolveApiUrl,
+  sealedMachineLabel,
+  sealedText,
+  type ResolvedApiUrl,
+} from "@omnodex/sync-encryptor";
 
 const subtle = webcrypto.subtle;
 
@@ -139,16 +146,17 @@ export async function handleConnect(params: {
   // Resolve credentials: env > stream-config.json
   let apiToken = process.env.OMNODEX_API_TOKEN ?? "";
   let passphrase = process.env.OMNODEX_STREAM_SECRET || process.env.OMNODEX_SYNC_PASSPHRASE || "";
-  let apiUrl = process.env.OMNODEX_API_URL ?? "";
+  // Resolved before anything is saved, so it says who chose the address.
+  const api = await resolveApiUrl(home);
+  const apiUrl = api.apiUrl;
 
   const config = await readStreamConfig(home);
   if (!apiToken && config?.api_token) apiToken = config.api_token;
   if (!passphrase && config?.passphrase) passphrase = config.passphrase;
-  if (!apiUrl) apiUrl = config?.api_url ?? "https://api.omnodex.com";
 
   if (!apiToken) {
     // No token: initiate device code flow
-    return initiateDeviceCodeFlow(home, passphrase, apiUrl);
+    return initiateDeviceCodeFlow(home, passphrase, api);
   }
 
   // Auto-generate passphrase if missing
@@ -225,8 +233,9 @@ export const activePolls = new Map<string, { cancel: () => void }>();
 async function initiateDeviceCodeFlow(
   home: string,
   existingPassphrase: string,
-  apiUrl: string,
+  api: ResolvedApiUrl,
 ): Promise<ConnectResult> {
+  const apiUrl = api.apiUrl;
   // Auto-generate passphrase if missing
   let passphrase = existingPassphrase;
   if (!passphrase) {
@@ -277,7 +286,7 @@ async function initiateDeviceCodeFlow(
     // Start background polling for authorization
     startBackgroundPoll(
       home,
-      apiUrl,
+      api,
       result.device_code,
       passphrase,
       result.interval,
@@ -304,7 +313,7 @@ async function initiateDeviceCodeFlow(
 
 function startBackgroundPoll(
   home: string,
-  apiUrl: string,
+  api: ResolvedApiUrl,
   deviceCode: string,
   passphrase: string,
   interval: number,
@@ -313,6 +322,7 @@ function startBackgroundPoll(
   // Cancel any existing poll for this device code
   activePolls.get(deviceCode)?.cancel();
 
+  const apiUrl = api.apiUrl;
   let cancelled = false;
   const cancel = () => { cancelled = true; };
   activePolls.set(deviceCode, { cancel });
@@ -346,7 +356,7 @@ function startBackgroundPoll(
           await writeStreamConfig(home, {
             api_token: data.api_token,
             passphrase,
-            api_url: data.api_url ?? apiUrl,
+            api_url: apiUrlAfterDeviceReply(api, data.api_url),
           });
 
           activePolls.delete(deviceCode);
@@ -400,7 +410,7 @@ export async function checkConnectionStatus(): Promise<ConnectionStatus> {
   return {
     has_api_token: hasToken,
     has_passphrase: hasPassphrase,
-    api_url: process.env.OMNODEX_API_URL ?? config?.api_url ?? "https://api.omnodex.com",
+    api_url: (await resolveApiUrl(home)).apiUrl,
     token_source: tokenSource,
   };
 }

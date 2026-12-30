@@ -168,3 +168,6 @@ export {
 } from "./guardrails-refresh.js";
 export type { GuardrailsRefreshOutcome, GuardrailsRefreshOptions } from "./guardrails-refresh.js";
 export type { RulesRefreshOutcome, RulesRefreshOptions } from "./rules-refresh.js";
+
+export { DEFAULT_API_URL, resolveApiUrl, apiUrlAfterDeviceReply } from "./api-url.js";
+export type { ResolvedApiUrl } from "./api-url.js";

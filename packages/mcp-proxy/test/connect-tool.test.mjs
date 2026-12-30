@@ -329,3 +329,51 @@ test("handleConnect auto-generates passphrase and writes config", async (t) => {
   assert.ok(written.passphrase.length > 0, "passphrase should be generated");
   assert.equal(written.api_url, "https://api.test.omnodex.com");
 });
+
+// ---------------------------------------------------------------------------
+// The API address the person chose
+// ---------------------------------------------------------------------------
+
+/** Stub the network with a gateway whose device reply names the production API. */
+function stubGateway(t) {
+  const urls = [];
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    const reply = (body) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    if (String(url).endsWith("/device/code")) {
+      return reply({ device_code: "dc_local", user_code: "ABCD-1234", verification_url: "http://localhost/device", expires_in: 60, interval: 0 });
+    }
+    return reply({ api_token: "omx_test_local", customer_id: "cus_test", api_url: "https://api.omnodex.com" });
+  };
+  return urls;
+}
+
+for (const [name, variable, saved] of [
+  ["OMNODEX_API_URL in a fresh home", "http://localhost:8787", undefined],
+  ["a saved api_url with no token beside it", undefined, "http://localhost:8787"],
+]) {
+  test(`device flow keeps ${name} over the address in the reply`, async (t) => {
+    const home = await withTmpHome(t);
+    setEnv(t, "OMNODEX_HOME", home);
+    clearEnv(t, "OMNODEX_API_TOKEN");
+    clearEnv(t, "OMNODEX_STREAM_SECRET");
+    clearEnv(t, "OMNODEX_SYNC_PASSPHRASE");
+    clearEnv(t, "OMNODEX_API_URL");
+    if (variable) setEnv(t, "OMNODEX_API_URL", variable);
+    if (saved) await writeConfig(home, { api_url: saved });
+    const urls = stubGateway(t);
+
+    const mod = await import("../dist/connect-tool.js");
+    assert.equal((await mod.handleConnect({})).status, "device_code");
+    for (let i = 0; i < 500 && mod.activePolls.size; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(mod.activePolls.size, 0, "the approval was picked up");
+
+    assert.deepEqual(urls.filter((u) => !u.startsWith("http://localhost:8787/")), []);
+    const config = JSON.parse(await readFile(path.join(home, "stream-config.json"), "utf-8"));
+    assert.equal(config.api_token, "omx_test_local");
+    assert.equal(config.api_url, "http://localhost:8787");
+    assert.equal((await mod.checkConnectionStatus()).api_url, "http://localhost:8787");
+  });
+}
