@@ -27,6 +27,7 @@
 import * as path from "node:path";
 import { promises as fs } from "node:fs";
 import { randomBytes } from "node:crypto";
+import { resolveApiUrl } from "@omnodex/sync-encryptor";
 import { recordMonitoringChange } from "./monitoring-markers.js";
 
 // ---------------------------------------------------------------------------
@@ -158,7 +159,9 @@ export interface ResolvedCredentials {
  * Resolve API credentials from flags, environment, and stream-config.json.
  * Priority: explicit flag > environment variable > config file.
  *
- * Returns null if neither token nor passphrase can be resolved.
+ * Returns null if neither token nor passphrase can be resolved. The API
+ * address does not depend on either: callers that need it without
+ * credentials use resolveApiUrl.
  */
 export async function resolveCredentials(
   omnodexHome: string,
@@ -201,12 +204,7 @@ export async function resolveCredentials(
 
   if (!apiToken && !passphrase) return null;
 
-  // API URL: flag > env > config > default
-  const apiUrl =
-    opts?.flagApiUrl ||
-    process.env.OMNODEX_API_URL ||
-    config?.api_url ||
-    "https://api.omnodex.com";
+  const { apiUrl } = await resolveApiUrl(omnodexHome, opts?.flagApiUrl);
 
   return { apiToken, passphrase, apiUrl, tokenSource, passphraseSource };
 }

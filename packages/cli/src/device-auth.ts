@@ -14,6 +14,7 @@
  * the plaintext. The transfer key travels in the URL fragment.
  */
 
+import { DEFAULT_API_URL } from "@omnodex/sync-encryptor";
 import path from "node:path";
 import os from "node:os";
 import { computeMachineId, sealedMachineLabel } from "@omnodex/sync-encryptor";
@@ -228,7 +229,7 @@ export interface DeviceAuthFlowOptions {
 export async function runDeviceAuthFlow(
   opts: DeviceAuthFlowOptions,
 ): Promise<DeviceTokenResult> {
-  const apiUrl = opts.apiUrl ?? "https://api.omnodex.com";
+  const apiUrl = opts.apiUrl ?? DEFAULT_API_URL;
 
   // Step 1: Request device code
   const deviceCode = await requestDeviceCode({

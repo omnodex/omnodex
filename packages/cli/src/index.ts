@@ -143,6 +143,8 @@ import {
   pullAccountPolicy,
   readPulledPolicy,
   checkMonitoringConfig,
+  resolveApiUrl,
+  apiUrlAfterDeviceReply,
 } from "@omnodex/sync-encryptor";
 import type { AdvancedUsageState, InstallationCheck, InstallationState } from "@omnodex/sync-encryptor";
 import { syncReadModel } from "@omnodex/sync-encryptor/sync-runner";
@@ -742,7 +744,7 @@ async function cmdDashboard(args: string[]): Promise<void> {
   }
 
   // Validate license and show tier info
-  const licenseResult = await validateLicense();
+  const licenseResult = await validateLicense({ apiBaseUrl: (await resolveApiUrl(resolved.primary)).apiUrl });
   const tierLabel = licenseResult.license.tier.toUpperCase();
   const licenseSource = licenseResult.source === "defaults" ? " (no token)" : ` (${licenseResult.source})`;
   console.log(`[dashboard] license: ${tierLabel}${licenseSource}`);
@@ -755,7 +757,7 @@ async function cmdDashboard(args: string[]): Promise<void> {
   const streamCreds = await resolveCredentials(resolved.primary);
   const streamApiToken = streamCreds?.apiToken ?? "";
   const streamPassphrase = streamCreds?.passphrase ?? "";
-  const streamApiUrl = streamCreds?.apiUrl ?? "https://api.omnodex.com";
+  const streamApiUrl = (await resolveApiUrl(resolved.primary)).apiUrl;
 
   if (streamApiToken && streamPassphrase) {
     const features = licenseResult.license.features;
@@ -866,7 +868,9 @@ async function connectAfterInstall(
     console.log("No API token found. Let's connect to your dashboard.");
 
     const passphrase = creds?.passphrase || generatePassphrase();
-    const apiUrl = creds?.apiUrl ?? "https://api.omnodex.com";
+    // Resolved before anything is saved, so it says who chose the address.
+    const api = await resolveApiUrl(omnodexHome);
+    const apiUrl = api.apiUrl;
 
     await updateStreamConfig(omnodexHome, {
       api_token: "",
@@ -881,15 +885,16 @@ async function connectAfterInstall(
         passphrase,
       });
 
+      const approvedApiUrl = apiUrlAfterDeviceReply(api, result.apiUrl);
       await updateStreamConfig(omnodexHome, {
         api_token: result.apiToken,
         passphrase,
-        api_url: result.apiUrl,
+        api_url: approvedApiUrl,
         last_used_at: new Date().toISOString(),
       });
       await finishCloudConnection(omnodexHome, "connect", {
         apiToken: result.apiToken,
-        apiUrl: result.apiUrl,
+        apiUrl: approvedApiUrl,
         refresh: true,
       });
     } catch (err) {
@@ -1046,7 +1051,9 @@ async function cmdConnect(args: string[]): Promise<void> {
 
   // Auto-generate passphrase if missing (needed for both flows)
   const passphrase = creds?.passphrase || generatePassphrase();
-  const apiUrl = creds?.apiUrl ?? flagApiUrl ?? "https://api.omnodex.com";
+  // Resolved before anything is saved, so it says who chose the address.
+  const api = await resolveApiUrl(paths.home, flagApiUrl);
+  const apiUrl = api.apiUrl;
 
   if (!creds?.apiToken) {
     // No token: run the device code flow to bootstrap one
@@ -1067,15 +1074,16 @@ async function cmdConnect(args: string[]): Promise<void> {
       });
 
       // Store the received token in stream-config.json
+      const approvedApiUrl = apiUrlAfterDeviceReply(api, result.apiUrl);
       await updateStreamConfig(paths.home, {
         api_token: result.apiToken,
         passphrase,
-        api_url: result.apiUrl,
+        api_url: approvedApiUrl,
         last_used_at: new Date().toISOString(),
       });
       await finishCloudConnection(paths.home, "connect", {
         apiToken: result.apiToken,
-        apiUrl: result.apiUrl,
+        apiUrl: approvedApiUrl,
         refresh: true,
       });
     } catch (err) {
@@ -3366,7 +3374,7 @@ async function cmdLicense(args: string[]): Promise<void> {
   });
   console.log("[license] validating...");
   const result = await validateLicense({
-    apiBaseUrl: creds?.apiUrl,
+    apiBaseUrl: (await resolveApiUrl(paths.home, readFlagValue(args, "--api"))).apiUrl,
     apiToken: creds?.apiToken ?? "",
     cacheDir: paths.home,
   });
@@ -3422,7 +3430,7 @@ async function cmdSync(args: string[]): Promise<void> {
   });
 
   const apiToken = creds?.apiToken ?? "";
-  const apiUrl = creds?.apiUrl ?? "https://api.omnodex.com";
+  const apiUrl = (await resolveApiUrl(paths.home, readFlagValue(args, "--api"))).apiUrl;
   const passphrase = creds?.passphrase ?? "";
 
   if (!apiToken) {
