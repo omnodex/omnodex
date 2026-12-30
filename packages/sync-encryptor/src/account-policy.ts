@@ -29,6 +29,7 @@
  * leaves the last pulled policy in place.
  */
 
+import { resolveApiUrl } from "./api-url.js";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { webcrypto } from "node:crypto";
@@ -158,8 +159,7 @@ export async function pullAccountPolicy(home: string, opts: PolicyPullOptions = 
     if (!apiToken || !passphrase || !customerId) return { outcome: "no-credentials" };
     // Account policies come with the hosted dashboard; a free stream has none to pull.
     if (license?.tier === "free") return { outcome: "none" };
-    const apiUrl = (typeof config?.api_url === "string" && config.api_url ? config.api_url : "https://api.omnodex.com")
-      .replace(/\/$/, "");
+    const apiUrl = (await resolveApiUrl(home)).apiUrl.replace(/\/$/, "");
 
     const held = await readPulledPolicy(home);
     const res = await (opts.fetchFn ?? fetch)(`${apiUrl}/api/v1/policy`, {

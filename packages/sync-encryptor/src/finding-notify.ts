@@ -46,6 +46,7 @@
  * gateway also ignores a finding it already has.
  */
 
+import { resolveApiUrl } from "./api-url.js";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import { readPulledPolicy } from "./account-policy.js";
@@ -206,7 +207,7 @@ export async function sendFindingNotifications(home: string, opts: FindingNotify
     const license = (await readJson(path.join(home, "license-cache.json")))?.response as { tier?: unknown } | undefined;
     const tier = typeof license?.tier === "string" ? license.tier : "";
     if (!LICENSED_TIERS.has(tier)) return { outcome: "not-entitled", sent: 0 };
-    const apiUrl = (typeof config?.api_url === "string" && config.api_url ? config.api_url : "https://api.omnodex.com").replace(/\/$/, "");
+    const apiUrl = (await resolveApiUrl(home)).apiUrl.replace(/\/$/, "");
 
     // Hosted follows the default rule; Pro follows what the dashboard saved, or the default before any is.
     const pulled = FULL_TIERS.has(tier) ? await readPulledPolicy(home) : null;

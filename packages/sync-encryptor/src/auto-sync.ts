@@ -59,6 +59,7 @@
  * Never throws: failures are recorded in auto-sync-state.json.
  */
 
+import { resolveApiUrl } from "./api-url.js";
 import { refreshRuleBundle } from "./rules-refresh.js";
 import { refreshGuardrailsModule } from "./guardrails-refresh.js";
 import { pullAccountPolicy } from "./account-policy.js";
@@ -471,7 +472,7 @@ export async function submitUsage(home: string, fetchFn?: typeof fetch): Promise
   const config = await readJson(path.join(home, "stream-config.json"));
   const apiToken = typeof config?.api_token === "string" ? config.api_token : "";
   if (!apiToken) return "no-credentials";
-  const apiUrl = typeof config?.api_url === "string" && config.api_url ? config.api_url : "https://api.omnodex.com";
+  const { apiUrl } = await resolveApiUrl(home);
   return submitAdvancedUsage(home, { apiUrl, apiToken, fetchFn });
 }
 
@@ -485,7 +486,7 @@ export async function submitSignals(home: string, fetchFn?: typeof fetch): Promi
   const config = await readJson(path.join(home, "stream-config.json"));
   const apiToken = typeof config?.api_token === "string" ? config.api_token : "";
   if (!apiToken) return "no-credentials";
-  const apiUrl = typeof config?.api_url === "string" && config.api_url ? config.api_url : "https://api.omnodex.com";
+  const { apiUrl } = await resolveApiUrl(home);
   return submitRuleSignals(home, { apiUrl, apiToken, fetchFn });
 }
 
@@ -497,7 +498,7 @@ export async function sendHeartbeat(home: string, fetchFn?: typeof fetch): Promi
   const config = await readJson(path.join(home, "stream-config.json"));
   const apiToken = typeof config?.api_token === "string" ? config.api_token : "";
   if (!apiToken) return "no-credentials";
-  const apiUrl = typeof config?.api_url === "string" && config.api_url ? config.api_url : "https://api.omnodex.com";
+  const { apiUrl } = await resolveApiUrl(home);
   const { sendMonitoringHeartbeat } = await import("./monitoring-heartbeat.js");
   return sendMonitoringHeartbeat(home, { apiUrl, apiToken, ...(fetchFn ? { fetchFn } : {}) });
 }
@@ -524,7 +525,7 @@ export async function refreshStaleLicense(
   if (!Number.isNaN(lastCheck) && now - lastCheck < LICENSE_RETRY_MS) return "waiting";
   await updateAutoSyncState(home, { license_checked_at: new Date(now).toISOString() });
 
-  const apiUrl = typeof config?.api_url === "string" && config.api_url ? config.api_url : "https://api.omnodex.com";
+  const { apiUrl } = await resolveApiUrl(home);
   const result = await validateLicense({
     apiBaseUrl: apiUrl,
     apiToken,
@@ -638,9 +639,7 @@ async function readSyncSettings(
   const passphrase = typeof secret === "string" ? secret : "";
   if (!config || !apiToken || !passphrase) return "no-credentials";
 
-  const apiUrl = typeof config.api_url === "string" && config.api_url
-    ? config.api_url
-    : "https://api.omnodex.com";
+  const { apiUrl } = await resolveApiUrl(home);
 
   // The license cache written by `omnodex connect` and license validation
   // carries the customer ID the blob is encrypted for. A home without one

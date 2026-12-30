@@ -39,6 +39,7 @@
  * (rules/refresh-state.json). A failed check is retried on the next pass.
  */
 
+import { resolveApiUrl } from "./api-url.js";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { validateLicense, type LicenseClientConfig, type ValidateResult } from "@omnodex/license-client";
@@ -123,8 +124,7 @@ export async function refreshRuleBundle(
     const config = await readJson(join(home, "stream-config.json"));
     const apiToken = typeof config?.api_token === "string" ? config.api_token : "";
     if (!apiToken) return "no-credentials";
-    const apiUrl = (typeof config?.api_url === "string" && config.api_url ? config.api_url : "https://api.omnodex.com")
-      .replace(/\/$/, "");
+    const apiUrl = (await resolveApiUrl(home)).apiUrl.replace(/\/$/, "");
 
     // Decide from the cached licence first, so a free or Hosted install
     // never makes a request here.
