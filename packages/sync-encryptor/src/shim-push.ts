@@ -34,6 +34,7 @@
  *   - Cache hit path is <5ms (JSON parse + AES-GCM import).
  */
 
+import { resolveApiUrl } from "./api-url.js";
 import { appendFile, readFile, rename, unlink, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { webcrypto } from "node:crypto";
@@ -268,10 +269,7 @@ export async function pushEventsToCloud(
     const config = await readStreamConfig(omnodexHome);
     if (!config) return false;
 
-    const apiUrl = (config.api_url || "https://api.omnodex.com").replace(
-      /\/$/,
-      "",
-    );
+    const apiUrl = (await resolveApiUrl(omnodexHome)).apiUrl.replace(/\/$/, "");
 
     // 2. Read the cached license for customer_id and feature check,
     //    fetching it once if this home has none yet

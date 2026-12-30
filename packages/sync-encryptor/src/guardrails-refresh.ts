@@ -25,6 +25,7 @@
  * Never throws; every failure leaves whatever module and key were there.
  */
 
+import { resolveApiUrl } from "./api-url.js";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { GUARDRAILS_INTERFACE } from "@omnodex/shared";
@@ -106,8 +107,7 @@ export async function refreshGuardrailsModule(
     const config = await readJson(join(home, "stream-config.json"));
     const apiToken = typeof config?.api_token === "string" ? config.api_token : "";
     if (!apiToken) return "no-credentials";
-    const apiUrl = (typeof config?.api_url === "string" && config.api_url ? config.api_url : "https://api.omnodex.com")
-      .replace(/\/$/, "");
+    const apiUrl = (await resolveApiUrl(home)).apiUrl.replace(/\/$/, "");
 
     if (!(await guardrailsEntitled(home))) return "not-entitled";
     const validate = opts.validate ?? validateLicense;
