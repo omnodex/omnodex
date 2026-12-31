@@ -227,6 +227,65 @@ describe("settings.local.json check: reported once per change", () => {
   });
 });
 
+describe("settings.local.json check: what counts as reported", () => {
+  const check = (extra = {}) => settingsSecretFinding({ project: root, sessionId: "s1", relatedEventId: "e1", home, newEventId: () => `evt-${++n}`, ...extra });
+  const tracks = (answer) => ({ options: { isTracked: async () => answer } });
+
+  test("a missing or empty file never loads the scanner", async () => {
+    let loads = 0;
+    const options = { loadScanner: async () => { loads++; return () => []; } };
+    for (const settings of [null, ""]) {
+      await project({ settings });
+      assert.equal(await check({ options, timeoutMs: 2000 }), null);
+      assert.equal(await inspectSettingsLocal(root, options), null);
+    }
+    assert.equal(loads, 0);
+    await project();
+    await check({ options });
+    assert.equal(loads, 1);
+  });
+
+  test("a check that runs out of time is tried again next session", async () => {
+    await project();
+    assert.equal(await check({ options: { isTracked: () => new Promise(() => {}) }, timeoutMs: 50 }), null);
+    assert.ok(await check(), "the leak must still be reported");
+  });
+
+  test("a finding that could not be written is tried again next session", async () => {
+    await project();
+    assert.equal(await check({ write: async () => false }), null);
+    assert.equal(await check({ write: async () => { throw new Error("disk full"); } }), null);
+    const written = [];
+    const f = await check({ write: async (x) => { written.push(x); return true; } });
+    assert.deepEqual(written, [f]);
+    assert.equal(await check(), null);
+  });
+
+  test("git failing to answer does not report the same leak again", async () => {
+    for (const answer of [false, true]) {
+      await project({ settings: approved("npm test") });
+      await check();
+      await project({ repo: true });
+      assert.ok(await check(tracks(answer)));
+      assert.equal(await check(tracks(undefined)), null, `after tracked=${answer}`);
+      assert.equal(await check(tracks(answer)), null, `after tracked=${answer}`);
+    }
+  });
+
+  test("a file that cannot be read for a moment does not report the same leak again", async () => {
+    await project();
+    assert.ok(await check());
+    const file = path.join(root, ".claude", "settings.local.json");
+    const text = await readFile(file, "utf8");
+    await rm(file);
+    await mkdir(file);
+    assert.equal(await check(), null);
+    await rm(file, { recursive: true });
+    await writeFile(file, text);
+    assert.equal(await check(), null);
+  });
+});
+
 describe("settings.local.json check: through the hook shim", () => {
   const SHIM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "dist", "bin", "claude-hook-shim.js");
   const run = (payload, env) => new Promise((resolve, reject) => {

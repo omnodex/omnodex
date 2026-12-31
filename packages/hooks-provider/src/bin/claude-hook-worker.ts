@@ -253,24 +253,28 @@ async function main(): Promise<number> {
     }
     // At session start, report a credential Claude Code saved to the
     // project's settings.local.json: it writes that file outside any call.
-    const settingsFindings: TraceEvent[] = [];
-    if (payload.hook_event_name === "SessionStart" && payload.cwd) {
-      const started = events.find((e) => e.event_type === "session.started");
-      const found = await withinMs(
-        settingsSecretFinding({
-          project: payload.cwd,
-          sessionId: payload.session_id,
-          relatedEventId: started?.event_id ?? payload.session_id,
-          home,
-          newEventId,
-        }),
-        SETTINGS_CHECK_TIMEOUT_MS,
-      );
-      if (found) settingsFindings.push(found);
-    }
-    const keptFindings = await applyCapturePause([...stamped, ...extra, ...settingsFindings], home);
+    const keptFindings = await applyCapturePause([...stamped, ...extra], home);
     for (const finding of keptFindings) {
       await log.append(finding);
+    }
+    if (payload.hook_event_name === "SessionStart" && payload.cwd) {
+      const started = events.find((e) => e.event_type === "session.started");
+      await settingsSecretFinding({
+        project: payload.cwd,
+        sessionId: payload.session_id,
+        relatedEventId: started?.event_id ?? payload.session_id,
+        home,
+        newEventId,
+        timeoutMs: SETTINGS_CHECK_TIMEOUT_MS,
+        write: async (finding) => {
+          const kept = await applyCapturePause([finding], home);
+          for (const event of kept) {
+            await log.append(event);
+            keptFindings.push(event);
+          }
+          return kept.length > 0;
+        },
+      });
     }
     await log.close();
     // Drop the receipt only after capture and findings reached the log.
@@ -312,25 +316,8 @@ async function main(): Promise<number> {
   }
 }
 
-/** Longest the session start settings check may hold the hook. */
+/** Longest the session start settings check may spend on the file and git. */
 const SETTINGS_CHECK_TIMEOUT_MS = 2000;
-
-/** The promise's value, or null when it takes longer than the time given. */
-async function withinMs<T>(work: Promise<T>, ms: number): Promise<T | null> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([
-      work,
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), ms);
-      }),
-    ]);
-  } catch {
-    return null;
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
 
 async function readStdin(): Promise<string> {
   const worker = process.argv.indexOf("--capture-worker");

@@ -24,6 +24,10 @@
  * written once per change of what it reports (types, ignored, tracked) for
  * each project, so a leak that stays does not repeat on every session.
  *
+ * It is recorded as reported only after it has been written, and a check
+ * that fails or runs out of time leaves that record as it was, so a later
+ * session tries again.
+ *
  * Never throws; a problem reading anything means no finding.
  */
 
@@ -55,6 +59,8 @@ export interface SettingsSecretReport {
 export interface SettingsSecretOptions {
   /** Credential types found in a text. Defaults to the analyzer's patterns. */
   scan?: (text: string) => Promise<string[]> | string[];
+  /** Loads the default scanner. Called only when the file has text. */
+  loadScanner?: () => Promise<(text: string) => string[]>;
   /** Answers whether git tracks the file. Defaults to `git ls-files`. */
   isTracked?: (project: string, relative: string) => Promise<boolean | undefined>;
 }
@@ -64,21 +70,51 @@ export async function inspectSettingsLocal(
   project: string,
   opts: SettingsSecretOptions = {},
 ): Promise<SettingsSecretReport | null> {
-  try {
-    const file = path.join(project, ...SETTINGS_RELATIVE);
-    const text = await fs.readFile(file, "utf8").catch(() => null);
-    if (text === null || text.length === 0) return null;
-    const types = [...new Set(await (opts.scan ?? defaultScan)(text))].sort();
-    if (types.length === 0) return null;
+  return readReport(project, opts).catch(() => null);
+}
 
-    const root = await repoRoot(project);
-    let ignored = false;
-    if (root) ignored = await coveredByRepoIgnore(root, path.join(project, ...SETTINGS_RELATIVE));
-    const tracked = root ? await (opts.isTracked ?? gitTracks)(project, SETTINGS_RELATIVE.join("/")) : false;
-    return { file, types, ignored, tracked, inRepo: root !== null };
-  } catch {
-    return null;
-  }
+/**
+ * Like inspectSettingsLocal, but rejects when the file could not be judged.
+ * `timeoutMs` is shared by the file read and the git checks. Loading the
+ * scanner is not counted: it is this program's own code, and slow disks take
+ * over a second at it.
+ */
+async function readReport(
+  project: string,
+  opts: SettingsSecretOptions,
+  timeoutMs?: number,
+): Promise<SettingsSecretReport | null> {
+  let left = timeoutMs;
+  const timed = async <T>(work: Promise<T>): Promise<T> => {
+    if (left === undefined) return work;
+    const started = Date.now();
+    try {
+      return await withinMs(work, left);
+    } finally {
+      left = Math.max(0, left - (Date.now() - started));
+    }
+  };
+
+  const file = path.join(project, ...SETTINGS_RELATIVE);
+  const text = await timed(
+    fs.readFile(file, "utf8").catch((err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT" || err.code === "ENOTDIR") return null;
+      throw err;
+    }),
+  );
+  if (text === null || text.length === 0) return null;
+  const scan = opts.scan ?? (await (opts.loadScanner ?? loadScanner)());
+  const types = [...new Set(await scan(text))].sort();
+  if (types.length === 0) return null;
+
+  return timed(
+    (async () => {
+      const root = await repoRoot(project);
+      const ignored = root ? await coveredByRepoIgnore(root, file) : false;
+      const tracked = root ? await (opts.isTracked ?? gitTracks)(project, SETTINGS_RELATIVE.join("/")) : false;
+      return { file, types, ignored, tracked, inRepo: root !== null };
+    })(),
+  );
 }
 
 /**
@@ -93,11 +129,15 @@ export async function settingsSecretFinding(input: {
   newEventId: () => string;
   now?: Date;
   options?: SettingsSecretOptions;
+  /** Longest to wait for the file and git together. */
+  timeoutMs?: number;
+  /** Writes the finding. False when it was not kept, so it is not recorded as reported. */
+  write?: (finding: RiskDetectedEvent) => Promise<boolean>;
 }): Promise<RiskDetectedEvent | null> {
   try {
     const key = path.resolve(input.project);
     const state = await readState(input.home);
-    const report = await inspectSettingsLocal(input.project, input.options);
+    const report = await readReport(input.project, input.options ?? {}, input.timeoutMs);
     if (!report) {
       if (key in state) {
         delete state[key];
@@ -105,13 +145,13 @@ export async function settingsSecretFinding(input: {
       }
       return null;
     }
-    const signature = [report.types.join(","), report.ignored, report.tracked].join("|");
+    // When git cannot say, keep what it said last time.
+    if (report.tracked === undefined && state[key]?.endsWith("|true")) report.tracked = true;
+    const signature = [report.types.join(","), report.ignored, report.tracked === true].join("|");
     if (state[key] === signature) return null;
-    state[key] = signature;
-    await writeState(input.home, state);
 
     const at = (input.now ?? new Date()).toISOString();
-    return {
+    const finding: RiskDetectedEvent = {
       schema_version: SCHEMA_VERSION,
       event_id: input.newEventId(),
       session_id: input.sessionId,
@@ -126,6 +166,10 @@ export async function settingsSecretFinding(input: {
       rule_id: SETTINGS_SECRET_RULE_ID,
       rule_tier: "community",
     };
+    if (input.write && !(await input.write(finding))) return null;
+    state[key] = signature;
+    await writeState(input.home, state);
+    return finding;
   } catch {
     return null;
   }
@@ -149,9 +193,24 @@ function describe(r: SettingsSecretReport): string {
   return what + where + " Remove the entry and rotate the credential.";
 }
 
-async function defaultScan(text: string): Promise<string[]> {
+async function loadScanner(): Promise<(text: string) => string[]> {
   const analyzer = await import("@omnodex/analyzer");
-  return analyzer.findCredentialTypes(text, analyzer.CREDENTIAL_PATTERNS);
+  return (text) => analyzer.findCredentialTypes(text, analyzer.CREDENTIAL_PATTERNS);
+}
+
+/** The promise's value, rejecting when it takes longer than the time given. */
+async function withinMs<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("settings check timed out")), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The directory holding .git (a folder, or a file in a worktree), going up. */
